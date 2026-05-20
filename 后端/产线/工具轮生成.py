@@ -1,0 +1,479 @@
+# -*- coding: utf-8 -*-
+"""工具轮生成公共逻辑。"""
+
+from __future__ import annotations
+
+import ast
+import concurrent.futures
+import json
+import logging
+import os
+import random
+import threading
+import traceback
+from typing import Any
+
+from tqdm import tqdm
+
+from 后端.产线.配置 import PipelineConfig
+from tools.connect2dasou_xgate import postprocess_xgate_result, request_dasou
+from tools.dataset_utils import process_image
+from tools.main import run_single_call
+from tools.utils import extract_rag_plan
+from tools.vision_agg import extWebInfo, get_9_position, get_webInfo, img2base64
+
+
+CONFIG = PipelineConfig()
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    encoding="utf-8",
+)
+logger = logging.getLogger(__name__)
+FILE_LOCK = threading.Lock()
+
+
+def is_repetition_garbage(text: str, threshold: float = 0.3) -> bool:
+    """检测文本是否为重复垃圾内容。"""
+
+    import re
+
+    if not text or len(text) < 20:
+        return False
+    patterns = [
+        r"</?think>",
+        r"</?tool_call>",
+        r'"name"\s*:',
+        r'"arguments"\s*:',
+        r'"bounding_box"\s*:',
+        "image_search",
+    ]
+    clean_text = re.sub("|".join(patterns), "", text, flags=re.IGNORECASE)
+    clean_text = re.sub(r"\s+", "", clean_text)
+    if len(clean_text) < 10:
+        return False
+    char_rate = 1 - len(set(clean_text)) / len(clean_text)
+    ngrams = [clean_text[i : i + 4] for i in range(len(clean_text) - 3)]
+    ngram_rate = 1 - len(set(ngrams)) / len(ngrams) if ngrams else 0
+    return ngram_rate > threshold or (len(clean_text) > 100 and char_rate > 0.85)
+
+
+def deduplicate_list(input_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """列表去重，保留顺序。"""
+
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in input_list:
+        if item.get("content") == "<tool_response>\n</tool_response>":
+            result.append(item)
+            continue
+        key = json.dumps(item, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
+
+
+def clean_data_item(data_item: dict[str, Any]) -> None:
+    """清理对话与标注数据中的重复/无效内容。"""
+
+    messages = data_item.get("messages")
+    if not messages:
+        return
+    deduplicated = deduplicate_list(messages)
+    data_item["messages"] = [
+        msg
+        for msg in deduplicated
+        if not (
+            msg["role"] == "assistant"
+            and (
+                is_repetition_garbage(msg.get("content", ""))
+                or len(msg.get("content", "")) > 1000
+            )
+        )
+    ]
+
+
+def get_task_status(gemini_anns: list[Any], data_item: dict[str, Any]) -> str:
+    """判断数据处理状态。"""
+
+    try:
+        if len(data_item["question"]) > 100:
+            return "too_long"
+    except KeyError:
+        return "error"
+
+    messages = data_item.get("messages", [])
+    last_content = (
+        messages[-1]["content"]
+        if messages
+        else (
+            gemini_anns[-1].get("content_parts", "")
+            if gemini_anns and gemini_anns[-1] is not None
+            else ""
+        )
+    )
+    if not gemini_anns:
+        return "no_gemini"
+    if not messages:
+        return "need_api_first"
+    if "<tool_response>" in messages[-1]["content"]:
+        return "need_api_react"
+    if "<tool_call>" in last_content:
+        return "need_tool"
+    return "done"
+
+
+def deduplicate_output_file(output_file: str = CONFIG.react_output_file) -> None:
+    """输出文件按 ID 去重，保留最新有效数据。"""
+
+    if not os.path.exists(output_file):
+        return
+    unique_records: dict[Any, dict[str, Any]] = {}
+    with open(output_file, "r", encoding="utf-8") as file:
+        for line in file:
+            try:
+                item = json.loads(line.strip())
+                data_id = item.get("id")
+                if data_id is not None and (
+                    data_id not in unique_records or item.get("gemini_ann")
+                ):
+                    unique_records[data_id] = item
+            except Exception:
+                logger.warning("去重解析失败")
+    temp_file = f"{output_file}.tmp"
+    with open(temp_file, "w", encoding="utf-8") as file:
+        for item in unique_records.values():
+            file.write(json.dumps(item, ensure_ascii=False) + "\n")
+    os.replace(temp_file, output_file)
+    logger.info("去重完成，有效记录：%s", len(unique_records))
+
+
+def safe_write_jsonl(item: dict[str, Any], output_file: str = CONFIG.react_output_file) -> None:
+    """线程安全写入单条数据。"""
+
+    with FILE_LOCK:
+        with open(output_file, "a", encoding="utf-8") as file:
+            file.write(json.dumps(item, ensure_ascii=False) + "\n")
+            file.flush()
+
+
+def set_proxy(enable: bool) -> None:
+    """设置或关闭代理。"""
+
+    if enable:
+        os.environ["HTTP_PROXY"] = CONFIG.proxy_react
+        os.environ["HTTPS_PROXY"] = CONFIG.proxy_react
+        return
+    os.environ.pop("HTTP_PROXY", None)
+    os.environ.pop("HTTPS_PROXY", None)
+
+
+def load_processed_records(output_file: str = CONFIG.react_output_file) -> dict[int, dict[str, Any]]:
+    """加载已处理的历史记录。"""
+
+    records: dict[int, dict[str, Any]] = {}
+    try:
+        with open(output_file, "r", encoding="utf-8") as file:
+            for line in file:
+                item = json.loads(line.strip())
+                clean_data_item(item)
+                records[item["id"]] = item
+    except FileNotFoundError:
+        logger.info("输出文件不存在，从头处理")
+    except Exception as exc:
+        logger.error("加载历史记录失败：%s", exc)
+    logger.info("已加载历史记录：%s 条", len(records))
+    return records
+
+
+def build_task_contexts(
+    batch_size: int,
+    exist_records: dict[int, dict[str, Any]],
+    input_file: str = CONFIG.react_input_file,
+) -> list[dict[str, Any]]:
+    """构建待处理任务上下文。"""
+
+    contexts: list[dict[str, Any]] = []
+    with open(input_file, "r", encoding="utf-8") as file:
+        for line in file.readlines()[:batch_size]:
+            raw = json.loads(line.strip())
+            data_id = raw["id"]
+            img_path_original = raw["image_id"]
+            image_name = os.path.basename(img_path_original)
+            if "huiliu" in img_path_original:
+                image_path = os.path.join(CONFIG.image_root_huiliu, image_name)
+            else:
+                replaced = img_path_original.replace(
+                    "/home/ma-user/work/dataset/小艺看世界DPO数据生产-FP采集/各类别采集",
+                    "",
+                )
+                replaced = replaced.lstrip("/\\")
+                image_path = os.path.join(CONFIG.image_root_base, replaced)
+            data = exist_records.get(data_id, raw.copy())
+            data.setdefault("messages", [])
+            data.setdefault("final_gemini_ann", [raw.get("gemini_ann")])
+            data.setdefault("question", raw.get("query"))
+            clean_data_item(data)
+            status = get_task_status([raw.get("gemini_ann")], data)
+            contexts.append(
+                {
+                    "id": data_id,
+                    "status": status,
+                    "data": data,
+                    "image_path": image_path,
+                    "question": raw["query"],
+                }
+            )
+    return contexts
+
+
+def call_model_api(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """调用模型 API。"""
+
+    try:
+        model = random.choice(list(CONFIG.react_model_list))
+        result = run_single_call(messages, model=model)
+        return result if result and result.get("content_parts") else None
+    except Exception as exc:
+        logger.warning("API调用失败：%s", exc)
+        return None
+
+
+def build_api_messages(context: dict[str, Any]) -> list[dict[str, Any]]:
+    """构建 API 请求消息。"""
+
+    img_b64 = process_image(context["image_path"])
+    user_content = [
+        {
+            "type": "image_url",
+            "image_url": {
+                "url": f"data:image/jpeg;base64,{img_b64}",
+                "detail": "high",
+            },
+        },
+        {"type": "text", "text": context["question"]},
+    ]
+    if context["status"] == "need_api_first":
+        return [
+            {"role": "system", "content": CONFIG.react_system_prompt_first},
+            {"role": "user", "content": user_content},
+        ]
+    messages = [
+        {"role": "system", "content": CONFIG.react_system_prompt_react},
+        {"role": "user", "content": user_content},
+    ]
+    messages.extend(context["data"].get("messages", []))
+    return messages
+
+
+def parse_tool_calls(response: str) -> list[dict[str, Any]]:
+    """解析工具调用指令。"""
+
+    tools: list[dict[str, Any]] = []
+    for content in extract_rag_plan(response, r"<tool_call>(.*?)</tool_call>"):
+        try:
+            data = json.loads(content.replace("'", '"'))
+            tools.extend(data if isinstance(data, list) else [data])
+        except json.JSONDecodeError:
+            continue
+    return tools
+
+
+def execute_text_search(query_list: list[str]) -> list[str]:
+    """执行文本搜索。"""
+
+    results: list[str] = []
+    for query in query_list:
+        _, result, _ = request_dasou(query)
+        results.append(postprocess_xgate_result(result, 3))
+    return results
+
+
+def execute_image_search(
+    bounding_box: list[int] | list[float] | None,
+    image_path: str,
+) -> list[str]:
+    """执行图片搜索。"""
+
+    if bounding_box:
+        valid_bbox = [value / 1000 for value in bounding_box]
+        if len(valid_bbox) == 4:
+            valid_bboxes = [valid_bbox]
+        else:
+            valid_bboxes = []
+    else:
+        valid_bboxes = []
+    tool_results: list[str] = []
+    try:
+        if valid_bboxes:
+            for bbox in valid_bboxes:
+                bbox[0], bbox[1] = bbox[1], bbox[0]
+                bbox[2], bbox[3] = bbox[3], bbox[2]
+                b64, height, width = img2base64(image_path, bbox, True)
+                info = extWebInfo(
+                    get_webInfo(b64),
+                    height,
+                    width,
+                    3,
+                    False,
+                    get_9_position([(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2]),
+                )
+                tool_results.append(info)
+        else:
+            b64, height, width = img2base64(image_path, None, True)
+            tool_results.append(extWebInfo(get_webInfo(b64), height, width, 3, True))
+    except Exception:
+        traceback.print_exc()
+        raise
+    return tool_results
+
+
+def api_worker(context: dict[str, Any]) -> dict[str, Any]:
+    """API 执行任务。"""
+
+    try:
+        messages = build_api_messages(context)
+        result = call_model_api(messages)
+        if not result:
+            context["status"] = "error"
+            return context
+        content = result["content_parts"].replace("tool▁call>", "tool_call>")
+        context["data"]["final_gemini_ann"].append(result)
+        messages.append({"role": "assistant", "content": content})
+        context["data"]["messages"] = messages[2:]
+        return context
+    except Exception:
+        logger.exception("API执行异常 ID:%s", context["id"])
+        context["status"] = "error"
+        return context
+
+
+def tool_worker(context: dict[str, Any]) -> dict[str, Any]:
+    """工具执行任务。"""
+
+    try:
+        data = context["data"]
+        messages = data.setdefault("messages", [])
+        if not (messages and messages[-1]["role"] == "assistant"):
+            last_ann = data["final_gemini_ann"][-1]
+            messages.append(
+                {"role": "assistant", "content": last_ann.get("content_parts", "")}
+            )
+        tool_results: list[str] = []
+        for tool in parse_tool_calls(messages[-1]["content"]):
+            try:
+                func = ast.literal_eval(str(tool)).get("name")
+            except Exception:
+                func = tool.get("name")
+            if func == "text_search":
+                query_list = (
+                    tool.get("input_schema", {}).get("query_list")
+                    or tool.get("arguments", {}).get("query_list")
+                    or []
+                )
+                tool_results.extend(execute_text_search(query_list))
+            elif func == "image_search":
+                bounding_box = (
+                    tool.get("arguments", {}).get("bounding_box")
+                    or tool.get("input_schema", {}).get("bounding_box")
+                )
+                tool_results.extend(
+                    execute_image_search(bounding_box, context["image_path"])
+                )
+        for item in tool_results:
+            if not item:
+                raise ValueError("工具执行结果为空，请检查工具调用")
+        tools_str = "\n".join(tool_results)
+        messages.append(
+            {"role": "user", "content": f"<tool_response>\n{tools_str}</tool_response>"}
+        )
+        data["messages"] = messages
+        return context
+    except Exception:
+        logger.exception("ID %s 工具执行异常", context["id"])
+        context["status"] = "error"
+        return context
+
+
+def run_tasks(
+    items: list[dict[str, Any]],
+    worker: Any,
+    desc: str,
+    output_file: str = CONFIG.react_output_file,
+) -> None:
+    """并发执行任务。"""
+
+    if not items:
+        return
+    set_proxy(enable=("api" in worker.__name__))
+    with concurrent.futures.ThreadPoolExecutor(CONFIG.react_max_workers) as executor:
+        futures = [executor.submit(worker, item) for item in items]
+        for future in tqdm(
+            concurrent.futures.as_completed(futures),
+            total=len(futures),
+            desc=desc,
+        ):
+            try:
+                result = future.result()
+                if result and result["status"] != "error":
+                    safe_write_jsonl(result["data"], output_file=output_file)
+            except Exception as exc:
+                logger.error("任务失败：%s", exc)
+
+
+def main(
+    batch_size: int = CONFIG.react_batch_size,
+    input_file: str = CONFIG.react_input_file,
+    output_file: str = CONFIG.react_output_file,
+) -> None:
+    """执行单批工具轮主流程。"""
+
+    logger.info("批次大小：%s", batch_size)
+    deduplicate_output_file(output_file)
+    exist_records = load_processed_records(output_file)
+    tasks = build_task_contexts(batch_size, exist_records, input_file=input_file)
+    api_tasks = [t for t in tasks if t["status"] in ("need_api_first", "need_api_react")]
+    tool_tasks = [t for t in tasks if t["status"] == "need_tool"]
+    done_tasks = [t for t in tasks if t["status"] == "done"]
+    other_tasks = [
+        t
+        for t in tasks
+        if t["status"] not in ("done", "need_api_first", "need_api_react", "need_tool")
+    ]
+    if not api_tasks and not tool_tasks:
+        logger.info("所有数据已处理完成！")
+        return
+    logger.info(
+        "待处理：API=%s，工具=%s，已完成=%s，其他=%s",
+        len(api_tasks),
+        len(tool_tasks),
+        len(done_tasks),
+        len(other_tasks),
+    )
+    if api_tasks:
+        run_tasks(api_tasks, api_worker, "API任务执行中", output_file=output_file)
+        deduplicate_output_file(output_file)
+    exist_records = load_processed_records(output_file)
+    tasks = build_task_contexts(batch_size, exist_records, input_file=input_file)
+    tool_tasks = [t for t in tasks if t["status"] == "need_tool"]
+    if tool_tasks:
+        run_tasks(tool_tasks, tool_worker, "工具任务执行中", output_file=output_file)
+        deduplicate_output_file(output_file)
+    logger.info("当前批次处理完成！")
+
+
+def run_tasks_loop(max_turns: int = CONFIG.react_max_turns) -> None:
+    """沿用旧脚本的多轮入口。"""
+
+    deduplicate_output_file()
+    turn = 0
+    while turn < max_turns:
+        main()
+        turn += 1
+
+
+if __name__ == "__main__":
+    run_tasks_loop()

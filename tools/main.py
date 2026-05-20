@@ -1,0 +1,38 @@
+import json
+
+
+def _flatten_text(messages):
+    texts = []
+    for msg in messages or []:
+        if msg.get("role") == "system":
+            texts.append(str(msg.get("content", "")))
+        elif msg.get("role") == "user":
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                for part in content:
+                    if part.get("type") == "text":
+                        texts.append(part.get("text", ""))
+            else:
+                texts.append(str(content))
+    return "\n".join(texts)
+
+
+def run_single_call(messages, model=None):
+    prompt = _flatten_text(messages)
+    prompt_low = prompt.lower()
+
+    if "请你作为数据质检员" in prompt or "质检" in prompt:
+        content_parts = '{"label":"合格","reason":""}'
+    elif "tool调用" in prompt or "tool_call" in prompt_low or "react" in prompt_low or "工具" in prompt:
+        content_parts = (
+            "<think>mock</think>"
+            "<tool_call>{'name':'text_search','input_schema':{'query_list':['纪念碑']}}</tool_call>"
+        )
+    else:
+        content_parts = "这是一个 mock 回复。"
+
+    return {
+        "model": model or "mock-model",
+        "content_parts": content_parts,
+        "raw": json.dumps({"mock": True}, ensure_ascii=False),
+    }

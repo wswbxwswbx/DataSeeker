@@ -1,0 +1,219 @@
+# -*- coding: utf-8 -*-
+"""首轮生成公共逻辑。"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
+from typing import Any
+
+from tqdm import tqdm
+
+from tools.dataset_utils import process_image
+from tools.main import run_single_call
+
+from 后端.产线.配置 import PipelineConfig
+from 后端.产线.schema import FirstRoundRecord
+
+
+CONFIG = PipelineConfig()
+
+
+def _to_record_dict(record: FirstRoundRecord | dict[str, Any]) -> dict[str, Any]:
+    if is_dataclass(record):
+        return asdict(record)
+    return copy.deepcopy(record)
+
+
+def convert_image_path(image_id: str) -> str:
+    """沿用旧脚本的图片路径转换规则。"""
+
+    image_name = os.path.basename(image_id)
+    if "huiliu" in image_id:
+        return os.path.join(CONFIG.image_root_huiliu, image_name)
+
+    replaced = image_id.replace(
+        "/home/ma-user/work/dataset/小艺看世界DPO数据生产-FP采集/各类别采集",
+        "",
+    )
+    replaced = replaced.lstrip("/\\")
+    return os.path.join(CONFIG.image_root_base, replaced)
+
+
+def build_first_round_messages(
+    record: FirstRoundRecord | dict[str, Any],
+    system_prompt: str,
+) -> list[dict[str, Any]]:
+    """构建首轮消息。"""
+
+    record_dict = _to_record_dict(record)
+    user_question = str(record_dict.get("query", "")).replace("<image>\n", "")
+    image_id = str(record_dict.get("image_id", ""))
+    image_path = convert_image_path(image_id)
+    image_base64 = process_image(image_path)
+
+    return [
+        {"role": "system", "content": system_prompt},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{image_base64}",
+                        "detail": "high",
+                    },
+                },
+                {"type": "text", "text": user_question},
+            ],
+        },
+    ]
+
+
+def process_first_round_record(
+    record: FirstRoundRecord | dict[str, Any],
+    system_prompt: str,
+    model_name: str,
+) -> dict[str, Any] | None:
+    """处理单条首轮记录。"""
+
+    try:
+        record_dict = _to_record_dict(record)
+        messages = build_first_round_messages(record_dict, system_prompt)
+        model_result = run_single_call(messages, model=model_name)
+        result_item = copy.deepcopy(record_dict)
+        result_item["gemini_ann"] = model_result
+        return result_item
+    except Exception as e:
+        record_id = None
+        if isinstance(record, dict):
+            record_id = record.get("id")
+        elif hasattr(record, "id"):
+            record_id = getattr(record, "id")
+        print(f"❌ 处理行 {record_id} 失败：{str(e)}")
+        return None
+
+
+def deduplicate_jsonl(file_path: str) -> None:
+    """JSONL文件去重。"""
+
+    if not os.path.exists(file_path):
+        return
+
+    unique_data: dict[Any, dict[str, Any]] = {}
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            try:
+                item = json.loads(line.strip())
+                data_id = item.get("id")
+                if data_id not in unique_data or item.get("gemini_ann") is not None:
+                    unique_data[data_id] = item
+            except Exception:
+                continue
+
+    temp_file = f"{file_path}.tmp"
+    with open(temp_file, "w", encoding="utf-8") as f:
+        for data_id in sorted(unique_data.keys()):
+            f.write(json.dumps(unique_data[data_id], ensure_ascii=False) + "\n")
+
+    os.replace(temp_file, file_path)
+    print(f"✅ 去重完成！有效记录数：{len(unique_data)}")
+
+
+def build_task_list(
+    raw_data: list[dict[str, Any]],
+    processed_ids: set[Any],
+    batch_size: int,
+) -> list[tuple[Any, dict[str, Any]]]:
+    """构建待处理任务列表。"""
+
+    task_list: list[tuple[Any, dict[str, Any]]] = []
+    for data in raw_data[:batch_size]:
+        if data.get("id") not in processed_ids:
+            task_list.append((data["id"], data))
+    return task_list
+
+
+def run_parallel_process(
+    raw_data_file: str = CONFIG.first_round_raw_data_file,
+    output_file: str = CONFIG.first_round_output_file,
+    system_prompt: str = CONFIG.first_round_system_prompt,
+    model_name: str = CONFIG.first_round_model_name,
+    max_workers: int = CONFIG.first_round_max_workers,
+    batch_size: int = CONFIG.first_round_batch_size,
+) -> None:
+    """主函数：多线程并发执行首轮生成。"""
+
+    os.makedirs(Path(output_file).parent, exist_ok=True)
+
+    exist_count = 0
+    if os.path.exists(output_file):
+        with open(output_file, "r", encoding="utf-8") as f:
+            exist_count = len(f.readlines())
+    print(f"📊 当前已存在记录数：{exist_count}")
+
+    processed_ids: set[Any] = set()
+    if os.path.exists(output_file):
+        with open(output_file, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    data = json.loads(line.strip())
+                    if data.get("gemini_ann") is not None:
+                        processed_ids.add(data["id"])
+                except Exception:
+                    continue
+
+    with open(raw_data_file, "r", encoding="utf-8") as f:
+        all_raw_data = json.load(f)
+
+    task_list = build_task_list(all_raw_data, processed_ids, batch_size)
+    print(f"待处理任务数量: {len(task_list)}")
+
+    if not task_list:
+        print("🎉 所有数据已处理完毕！")
+        return
+
+    print(f"🚀 待处理数据条数：{len(task_list)}")
+    write_lock = threading.Lock()
+
+    with open(output_file, "a", encoding="utf-8") as output_file_handle:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_tasks = [
+                executor.submit(
+                    process_first_round_record,
+                    record,
+                    system_prompt,
+                    model_name,
+                )
+                for _, record in task_list
+            ]
+
+            for future in tqdm(future_tasks, desc="处理进度"):
+                processed_data = future.result()
+                if processed_data:
+                    with write_lock:
+                        output_file_handle.write(
+                            json.dumps(processed_data, ensure_ascii=False) + "\n"
+                        )
+                        output_file_handle.flush()
+
+    deduplicate_jsonl(output_file)
+    print("✅ 全部任务执行完成！")
+
+
+def main() -> None:
+    """命令行入口。"""
+
+    os.environ["HTTP_PROXY"] = CONFIG.proxy_first_round
+    os.environ["HTTPS_PROXY"] = CONFIG.proxy_first_round
+    deduplicate_jsonl(CONFIG.first_round_output_file)
+    run_parallel_process()
+
+
+if __name__ == "__main__":
+    main()
