@@ -1,0 +1,17 @@
+.idea/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.DS_Store
+
+# Runtime / build artifacts
+dist/
+build/
+*.log
+
+# Local data exports can stay out of git unless explicitly committed
+数据/**/临时/
+数据/**/输出/
+
