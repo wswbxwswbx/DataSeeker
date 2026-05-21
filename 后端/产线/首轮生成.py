@@ -33,6 +33,7 @@ def _to_record_dict(record: FirstRoundRecord | dict[str, Any]) -> dict[str, Any]
 def convert_image_path(image_id: str) -> str:
     """沿用旧脚本的图片路径转换规则。"""
 
+    # 首轮输入仍然沿用历史数据集路径，需要映射到本地训练机目录。
     image_name = os.path.basename(image_id)
     if "huiliu" in image_id:
         return os.path.join(CONFIG.image_root_huiliu, image_name)
@@ -51,6 +52,7 @@ def build_first_round_messages(
 ) -> list[dict[str, Any]]:
     """构建首轮消息。"""
 
+    # 首轮只保留用户图片和问题，不带工具历史。
     record_dict = _to_record_dict(record)
     user_question = str(record_dict.get("query", "")).replace("<image>\n", "")
     image_id = str(record_dict.get("image_id", ""))
@@ -97,6 +99,30 @@ def process_first_round_record(
             record_id = getattr(record, "id")
         print(f"❌ 处理行 {record_id} 失败：{str(e)}")
         return None
+
+
+def run_first_round_records(
+    records: list[FirstRoundRecord | dict[str, Any]],
+    system_prompt: str = CONFIG.first_round_system_prompt,
+    model_name: str = CONFIG.first_round_model_name,
+    max_workers: int = CONFIG.first_round_max_workers,
+) -> list[dict[str, Any]]:
+    """对内存中的首轮记录执行生成。"""
+
+    # 这层只负责并发生成，不负责文件写入。
+    if not records:
+        return []
+    processed: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_tasks = [
+            executor.submit(process_first_round_record, record, system_prompt, model_name)
+            for record in records
+        ]
+        for future in tqdm(future_tasks, desc="处理进度"):
+            processed_data = future.result()
+            if processed_data:
+                processed.append(processed_data)
+    return processed
 
 
 def deduplicate_jsonl(file_path: str) -> None:
@@ -199,28 +225,22 @@ def run_parallel_process(
         return
 
     print(f"🚀 待处理数据条数：{len(task_list)}")
+    records = [record for _, record in task_list]
+    processed_records = run_first_round_records(
+        records,
+        system_prompt=system_prompt,
+        model_name=model_name,
+        max_workers=max_workers,
+    )
+
     write_lock = threading.Lock()
-
     with open(output_file, "a", encoding="utf-8") as output_file_handle:
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_tasks = [
-                executor.submit(
-                    process_first_round_record,
-                    record,
-                    system_prompt,
-                    model_name,
+        for processed_data in processed_records:
+            with write_lock:
+                output_file_handle.write(
+                    json.dumps(processed_data, ensure_ascii=False) + "\n"
                 )
-                for _, record in task_list
-            ]
-
-            for future in tqdm(future_tasks, desc="处理进度"):
-                processed_data = future.result()
-                if processed_data:
-                    with write_lock:
-                        output_file_handle.write(
-                            json.dumps(processed_data, ensure_ascii=False) + "\n"
-                        )
-                        output_file_handle.flush()
+                output_file_handle.flush()
 
     deduplicate_jsonl(output_file)
     print("✅ 全部任务执行完成！")

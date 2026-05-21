@@ -8,12 +8,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from 后端.产线.工具轮生成 import (
     api_worker,
+    advance_react_turn,
     build_api_messages,
     execute_image_search,
     execute_text_search,
     tool_worker,
     parse_tool_calls,
 )
+from 后端.产线.工具轮状态 import classify_react_state, classify_pipeline_state
 
 
 def test_parse_tool_calls_extracts_multiple_calls():
@@ -53,6 +55,29 @@ def test_build_api_messages_builds_first_round_messages(monkeypatch):
     assert messages[0]["role"] == "system"
     assert messages[1]["role"] == "user"
     assert messages[1]["content"][1]["text"] == "这是什么"
+
+
+def test_classify_react_state_detects_first_tool_turn():
+    item = {"messages": [], "question": "这个徽章代表什么？"}
+
+    assert classify_react_state(item) == "need_api_first"
+
+
+def test_classify_pipeline_state_detects_first_api_turn():
+    item = {"messages": [], "question": "这个徽章代表什么？"}
+
+    assert classify_pipeline_state(item) == "no_gemini"
+
+
+def test_advance_react_turn_keeps_summary_or_tool_state():
+    item = {
+        "messages": [{"role": "assistant", "content": "<tool_call>...</tool_call>"}],
+        "question": "这个徽章代表什么？",
+    }
+
+    result = advance_react_turn(item)
+
+    assert result["status"] in {"need_tool", "need_api_react", "done", "error"}
 
 
 def test_api_worker_builds_summary_round_after_tool_response(monkeypatch):

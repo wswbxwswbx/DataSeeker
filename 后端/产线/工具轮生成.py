@@ -16,6 +16,12 @@ from typing import Any
 from tqdm import tqdm
 
 from 后端.产线.配置 import PipelineConfig
+from 后端.产线.工具轮状态 import (
+    REACT_FINAL_STATES,
+    REACT_NEED_API_STATES,
+    classify_pipeline_state,
+    classify_react_state,
+)
 from tools.connect2dasou_xgate import postprocess_xgate_result, request_dasou
 from tools.dataset_utils import process_image
 from tools.main import run_single_call
@@ -96,34 +102,103 @@ def clean_data_item(data_item: dict[str, Any]) -> None:
     ]
 
 
-def get_task_status(gemini_anns: list[Any], data_item: dict[str, Any]) -> str:
-    """判断数据处理状态。"""
+def resolve_image_path(image_id: str) -> str:
+    """把原始图片路径转换成本地可访问路径。"""
 
-    try:
-        if len(data_item["question"]) > 100:
-            return "too_long"
-    except KeyError:
-        return "error"
-
-    messages = data_item.get("messages", [])
-    last_content = (
-        messages[-1]["content"]
-        if messages
-        else (
-            gemini_anns[-1].get("content_parts", "")
-            if gemini_anns and gemini_anns[-1] is not None
-            else ""
-        )
+    image_name = os.path.basename(image_id)
+    if "huiliu" in image_id:
+        return os.path.join(CONFIG.image_root_huiliu, image_name)
+    replaced = image_id.replace(
+        "/home/ma-user/work/dataset/小艺看世界DPO数据生产-FP采集/各类别采集",
+        "",
     )
-    if not gemini_anns:
-        return "no_gemini"
-    if not messages:
-        return "need_api_first"
-    if "<tool_response>" in messages[-1]["content"]:
-        return "need_api_react"
-    if "<tool_call>" in last_content:
-        return "need_tool"
-    return "done"
+    replaced = replaced.lstrip("/\\")
+    return os.path.join(CONFIG.image_root_base, replaced)
+
+
+def build_react_context(record: dict[str, Any]) -> dict[str, Any]:
+    """把原始记录整理成 react 阶段需要的上下文。"""
+
+    image_id = str(record.get("image_id") or record.get("image") or "")
+    image_path = str(record.get("image_path") or (resolve_image_path(image_id) if image_id else ""))
+    data = {
+        **record,
+        "messages": list(record.get("messages", [])),
+        "final_gemini_ann": list(record.get("final_gemini_ann") or (
+            [record.get("gemini_ann")] if record.get("gemini_ann") else []
+        )),
+        "question": record.get("question") or record.get("query") or "",
+    }
+    clean_data_item(data)
+    return {
+        "id": record.get("id"),
+        "status": classify_pipeline_state(data),
+        "data": data,
+        "image_path": image_path,
+        "question": data["question"],
+    }
+
+
+def advance_react_turn(data_item: dict[str, Any]) -> dict[str, Any]:
+    """推进一次工具轮状态。"""
+
+    state = classify_react_state(data_item)
+    if state in REACT_FINAL_STATES:
+        return {"status": state, "data": data_item}
+    if state in REACT_NEED_API_STATES:
+        return api_worker(
+            {
+                "id": data_item.get("id"),
+                "status": state,
+                "question": data_item.get("question", ""),
+                "image_path": data_item.get("image_path", ""),
+                "data": data_item,
+            }
+        )
+    if state == "need_tool":
+        return tool_worker(
+            {
+                "id": data_item.get("id"),
+                "status": state,
+                "question": data_item.get("question", ""),
+                "image_path": data_item.get("image_path", ""),
+                "data": data_item,
+            }
+        )
+    return {"status": "error", "data": data_item}
+
+
+def run_react_record(record: dict[str, Any], max_turns: int = 3) -> dict[str, Any]:
+    """把单条记录推进到 react 阶段结束。"""
+
+    context = build_react_context(record)
+    for _ in range(max_turns):
+        current_state = classify_pipeline_state(context["data"])
+        if current_state in REACT_FINAL_STATES:
+            break
+        next_context = advance_react_turn(context["data"])
+        context = {
+            **context,
+            "status": next_context.get("status", context["status"]),
+            "data": next_context.get("data", context["data"]),
+        }
+        if context["status"] in REACT_FINAL_STATES:
+            break
+    return context
+
+
+def run_react_records(
+    records: list[dict[str, Any]],
+    max_turns: int = CONFIG.react_max_turns,
+) -> list[dict[str, Any]]:
+    """把一批记录完整跑完 react 阶段。"""
+
+    if not records:
+        return []
+    results: list[dict[str, Any]] = []
+    for record in records:
+        results.append(run_react_record(record, max_turns=max_turns)["data"])
+    return results
 
 
 def deduplicate_output_file(output_file: str = CONFIG.react_output_file) -> None:
@@ -202,22 +277,13 @@ def build_task_contexts(
             raw = json.loads(line.strip())
             data_id = raw["id"]
             img_path_original = raw["image_id"]
-            image_name = os.path.basename(img_path_original)
-            if "huiliu" in img_path_original:
-                image_path = os.path.join(CONFIG.image_root_huiliu, image_name)
-            else:
-                replaced = img_path_original.replace(
-                    "/home/ma-user/work/dataset/小艺看世界DPO数据生产-FP采集/各类别采集",
-                    "",
-                )
-                replaced = replaced.lstrip("/\\")
-                image_path = os.path.join(CONFIG.image_root_base, replaced)
+            image_path = resolve_image_path(img_path_original)
             data = exist_records.get(data_id, raw.copy())
             data.setdefault("messages", [])
             data.setdefault("final_gemini_ann", [raw.get("gemini_ann")])
             data.setdefault("question", raw.get("query"))
             clean_data_item(data)
-            status = get_task_status([raw.get("gemini_ann")], data)
+            status = classify_pipeline_state(data)
             contexts.append(
                 {
                     "id": data_id,
@@ -431,6 +497,32 @@ def run_tasks(
                 logger.error("任务失败：%s", exc)
 
 
+def run_react_file(
+    input_file: str = CONFIG.react_input_file,
+    output_file: str = CONFIG.react_output_file,
+    batch_size: int = CONFIG.react_batch_size,
+    max_turns: int = CONFIG.react_max_turns,
+) -> list[dict[str, Any]]:
+    """按文件执行 react 阶段并落盘。"""
+
+    exist_records = load_processed_records(output_file)
+    tasks = build_task_contexts(batch_size, exist_records, input_file=input_file)
+    api_tasks = [t for t in tasks if t["status"] in REACT_NEED_API_STATES]
+    tool_tasks = [t for t in tasks if t["status"] == "need_tool"]
+    if not api_tasks and not tool_tasks:
+        logger.info("所有数据已处理完成！")
+        return []
+    results: list[dict[str, Any]] = []
+    if api_tasks:
+        run_tasks(api_tasks, api_worker, "API任务执行中", output_file=output_file)
+    if tool_tasks:
+        run_tasks(tool_tasks, tool_worker, "工具任务执行中", output_file=output_file)
+    deduplicate_output_file(output_file)
+    for task in tasks:
+        results.append(task["data"])
+    return results
+
+
 def main(
     batch_size: int = CONFIG.react_batch_size,
     input_file: str = CONFIG.react_input_file,
@@ -439,47 +531,19 @@ def main(
     """执行单批工具轮主流程。"""
 
     logger.info("批次大小：%s", batch_size)
-    deduplicate_output_file(output_file)
-    exist_records = load_processed_records(output_file)
-    tasks = build_task_contexts(batch_size, exist_records, input_file=input_file)
-    api_tasks = [t for t in tasks if t["status"] in ("need_api_first", "need_api_react")]
-    tool_tasks = [t for t in tasks if t["status"] == "need_tool"]
-    done_tasks = [t for t in tasks if t["status"] == "done"]
-    other_tasks = [
-        t
-        for t in tasks
-        if t["status"] not in ("done", "need_api_first", "need_api_react", "need_tool")
-    ]
-    if not api_tasks and not tool_tasks:
-        logger.info("所有数据已处理完成！")
-        return
-    logger.info(
-        "待处理：API=%s，工具=%s，已完成=%s，其他=%s",
-        len(api_tasks),
-        len(tool_tasks),
-        len(done_tasks),
-        len(other_tasks),
+    run_react_file(
+        input_file=input_file,
+        output_file=output_file,
+        batch_size=batch_size,
+        max_turns=CONFIG.react_max_turns,
     )
-    if api_tasks:
-        run_tasks(api_tasks, api_worker, "API任务执行中", output_file=output_file)
-        deduplicate_output_file(output_file)
-    exist_records = load_processed_records(output_file)
-    tasks = build_task_contexts(batch_size, exist_records, input_file=input_file)
-    tool_tasks = [t for t in tasks if t["status"] == "need_tool"]
-    if tool_tasks:
-        run_tasks(tool_tasks, tool_worker, "工具任务执行中", output_file=output_file)
-        deduplicate_output_file(output_file)
-    logger.info("当前批次处理完成！")
 
 
 def run_tasks_loop(max_turns: int = CONFIG.react_max_turns) -> None:
     """沿用旧脚本的多轮入口。"""
 
     deduplicate_output_file()
-    turn = 0
-    while turn < max_turns:
-        main()
-        turn += 1
+    run_react_file(max_turns=max_turns)
 
 
 if __name__ == "__main__":

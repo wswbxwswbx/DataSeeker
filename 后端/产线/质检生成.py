@@ -121,6 +121,7 @@ def smart_parse_json(content: str) -> dict[str, Any] | None:
 def extract_user_query(item: dict[str, Any]) -> str:
     """从 conversations 或 messages 提取用户问题。"""
 
+    # 兼容旧格式 conversations 和新格式 messages。
     messages = item.get("conversations") or item.get("messages", [])
     if len(messages) < 2:
         return ""
@@ -139,6 +140,7 @@ def extract_user_query(item: dict[str, Any]) -> str:
 def build_qc_prompt(user_query: str, message: str, final_answer: str) -> str:
     """构建质检 prompt。"""
 
+    # 质检模型只需要看到用户问题、工具过程和最终答案。
     system_prompt = """
 请你作为数据质检员，对输入的单条数据和对应的图片信息进行质检，严格遵循以下规则，最终输出固定格式的质检结果。
 ## 详细质检规则（按优先级排序，满足任一丢弃条件即判定为丢弃）
@@ -203,6 +205,7 @@ def process_single_item(
 ) -> dict[str, Any] | None:
     """处理单条数据。"""
 
+    # 已质检过的样本直接复用，避免重复跑模型。
     checked_data_map = checked_data_map or {}
     data_id = item.get("id")
     if data_id in checked_data_map:
@@ -256,6 +259,34 @@ def process_single_item(
         return None
 
 
+def run_qc_records(
+    records: list[dict[str, Any]],
+    checked_data_map: dict[Any, dict[str, Any]] | None = None,
+    max_workers: int = CONFIG.qc_max_workers,
+) -> list[dict[str, Any]]:
+    """对内存中的记录执行质检。"""
+
+    # 这层只做并发质检，不负责读写文件。
+    checked_data_map = checked_data_map or {}
+    if not records:
+        return []
+    processed: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [
+            executor.submit(process_single_item, item, checked_data_map)
+            for item in records
+        ]
+        for future in tqdm(
+            concurrent.futures.as_completed(futures),
+            total=len(futures),
+            desc="处理中",
+        ):
+            result = future.result()
+            if result:
+                processed.append(result)
+    return processed
+
+
 def process_jsonl_file(
     input_path: str,
     checked_file_path: str,
@@ -281,24 +312,14 @@ def process_jsonl_file(
             except Exception:
                 continue
     print(f"本次读取 {len(data_list)} 条数据")
-    processed: list[dict[str, Any]] = []
     final_output_path = output_path or input_path.replace(".jsonl", "_checked.jsonl")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(process_single_item, item, checked_data_map)
-            for item in data_list
-        ]
-        for future in tqdm(
-            concurrent.futures.as_completed(futures),
-            total=len(futures),
-            desc="处理中",
-        ):
-            result = future.result()
-            if result:
-                processed.append(result)
-                if len(processed) % auto_save_batch == 0:
-                    batch = processed[-auto_save_batch:]
-                    auto_save_results(batch, final_output_path)
+    processed = run_qc_records(
+        data_list,
+        checked_data_map=checked_data_map,
+        max_workers=max_workers,
+    )
+    for offset in range(0, len(processed), auto_save_batch):
+        auto_save_results(processed[offset : offset + auto_save_batch], final_output_path)
     if len(processed) % auto_save_batch != 0:
         remaining = processed[-(len(processed) % auto_save_batch) :]
         auto_save_results(remaining, final_output_path)
