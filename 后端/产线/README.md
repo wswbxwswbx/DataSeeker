@@ -52,6 +52,61 @@
 - `数据/03-中间产物/03_gemini_conv.jsonl`
 - `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
 
+## 输入输出清单
+
+### 首轮
+
+- 输入：`数据/01-输入样例/样例_输入.jsonl`
+- 输出：`数据/03-中间产物/02_gemini_conv.jsonl`
+- 产物里最关键的字段是 `gemini_ann`
+
+### 工具轮
+
+- 输入：`数据/03-中间产物/02_gemini_conv.jsonl`
+- 输出：`数据/03-中间产物/03_gemini_conv.jsonl`
+- 产物里会补上 `messages`、`final_gemini_ann`，以及工具调用相关内容
+
+### 质检轮
+
+- 输入：`数据/03-中间产物/03_gemini_conv.jsonl` 或其它可质检 JSONL
+- 输出：`数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
+- 产物里会补上 `label` 和 `reason`
+
+## 启动脚本
+
+如果你想直接跑，不用先看代码，按这个顺序就行：
+
+### 1. 造首轮数据
+
+```bash
+./.venv/bin/python 迁移代码/造首轮数据.py
+```
+
+作用：
+- 读取 `数据/01-输入样例/样例_输入.jsonl`
+- 生成 `数据/03-中间产物/02_gemini_conv.jsonl`
+
+### 2. 造工具总结轮数据
+
+```bash
+./.venv/bin/python 迁移代码/造工具总结轮数据.py
+```
+
+作用：
+- 读取 `数据/03-中间产物/02_gemini_conv.jsonl`
+- 推进工具轮和总结轮
+- 写到 `数据/03-中间产物/03_gemini_conv.jsonl`
+
+### 3. 质检数据
+
+```bash
+./.venv/bin/python 迁移代码/质检数据.py
+```
+
+作用：
+- 读取 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
+- 生成质检结果到 `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
+
 ## 每一段在做什么
 
 ### 首轮生成
@@ -111,7 +166,8 @@
 
 ## 旧入口
 
-`迁移代码/造首轮数据.py`、`迁移代码/造工具总结轮数据.py`、`迁移代码/质检数据.py` 现在只是薄包装，主要兼容旧命令。
+`迁移代码/造首轮数据.py`、`迁移代码/造工具总结轮数据.py`、`迁移代码/质检数据.py` 现在只是薄包装，主要兼容旧命令。  
+如果你只想跑某一段产线，直接执行对应脚本就行；如果你想串起整条内存版流程，优先看 `流水线.py` 的 `run_pipeline(...)`。
 
 ## 常用测试
 
