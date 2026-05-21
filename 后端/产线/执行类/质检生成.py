@@ -16,6 +16,7 @@ import urllib3
 from tqdm import tqdm
 
 from 后端.产线.配置类.配置 import PipelineConfig
+from 后端.产线.执行类.落盘 import JsonlBatchWriter
 from tools.main import run_single_call
 
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
@@ -25,7 +26,11 @@ CONFIG = PipelineConfig()
 
 
 def encode_image(image_path: str) -> str | None:
-    """图片转 base64。"""
+    """图片转 base64。
+
+    输入：本地图片路径。
+    输出：可直接塞进多模态请求里的 base64 字符串，失败则返回 None。
+    """
 
     try:
         with open(image_path, "rb") as image_file:
@@ -38,7 +43,11 @@ def encode_image(image_path: str) -> str | None:
 
 
 def load_checked_data(checked_file_path: str) -> dict[Any, dict[str, Any]]:
-    """加载已质检结果。"""
+    """加载已质检结果。
+
+    输入：历史质检文件路径。
+    输出：按 id 索引的已质检记录，用于跳过重复样本。
+    """
 
     checked_data_map: dict[Any, dict[str, Any]] = {}
     if not os.path.exists(checked_file_path):
@@ -63,7 +72,11 @@ def load_checked_data(checked_file_path: str) -> dict[Any, dict[str, Any]]:
 
 
 def auto_save_results(new_items: list[dict[str, Any]], output_path: str) -> None:
-    """追加保存本轮新增结果。"""
+    """追加保存本轮新增结果。
+
+    输入：本批质检结果和目标文件。
+    输出：追加写入 jsonl。
+    """
 
     with open(output_path, "a", encoding="utf-8") as file:
         for item in new_items:
@@ -72,7 +85,11 @@ def auto_save_results(new_items: list[dict[str, Any]], output_path: str) -> None
 
 
 def deduplicate_final_results(output_path: str) -> None:
-    """对最终输出文件按 id 去重。"""
+    """对最终输出文件按 id 去重。
+
+    输入：最终质检输出文件。
+    输出：原地重写，只保留每个 id 的最后一条记录。
+    """
 
     if not os.path.exists(output_path):
         return
@@ -96,7 +113,11 @@ def deduplicate_final_results(output_path: str) -> None:
 
 
 def smart_parse_json(content: str) -> dict[str, Any] | None:
-    """智能解析 JSON。"""
+    """智能解析 JSON。
+
+    输入：模型返回文本。
+    输出：尽量解析出的 JSON 字典，解析失败返回 None。
+    """
 
     content = content.strip()
     try:
@@ -119,7 +140,11 @@ def smart_parse_json(content: str) -> dict[str, Any] | None:
 
 
 def extract_user_query(item: dict[str, Any]) -> str:
-    """从 conversations 或 messages 提取用户问题。"""
+    """从 conversations 或 messages 提取用户问题。
+
+    输入：原始样本记录。
+    输出：清洗后的用户 query 文本。
+    """
 
     # 兼容旧格式 conversations 和新格式 messages。
     messages = item.get("conversations") or item.get("messages", [])
@@ -138,7 +163,11 @@ def extract_user_query(item: dict[str, Any]) -> str:
 
 
 def build_qc_prompt(user_query: str, message: str, final_answer: str) -> str:
-    """构建质检 prompt。"""
+    """构建质检 prompt。
+
+    输入：用户问题、工具过程、最终答案。
+    输出：可直接送入模型的质检提示词。
+    """
 
     # 质检模型只需要看到用户问题、工具过程和最终答案。
     system_prompt = """
@@ -177,6 +206,7 @@ B. 校验语法是否合理，回答是否流畅，是否出现语言重复冗�
 
 
 def _resolve_image_path(item: dict[str, Any]) -> str | None:
+    """把质检输入中的图片字段转换成可读取路径。"""
     raw_image = item.get("image")
     if not raw_image:
         return None
@@ -203,7 +233,11 @@ def process_single_item(
     checked_data_map: dict[Any, dict[str, Any]] | None = None,
     model: str = CONFIG.qc_model_name,
 ) -> dict[str, Any] | None:
-    """处理单条数据。"""
+    """处理单条数据。
+
+    输入：单条待质检样本、历史质检缓存和模型名。
+    输出：带 `label` / `reason` 的质检结果，失败则返回 None。
+    """
 
     # 已质检过的样本直接复用，避免重复跑模型。
     checked_data_map = checked_data_map or {}
@@ -263,27 +297,45 @@ def run_qc_records(
     records: list[dict[str, Any]],
     checked_data_map: dict[Any, dict[str, Any]] | None = None,
     max_workers: int = CONFIG.qc_max_workers,
+    output_file: str | None = None,
+    save_batch_size: int = 50,
+    flush_interval_seconds: float = 3.0,
 ) -> list[dict[str, Any]]:
-    """对内存中的记录执行质检。"""
+    """对内存中的记录执行质检。
+
+    输入：待质检记录列表。
+    输出：质检完成后的记录列表。
+    """
 
     # 这层只做并发质检，不负责读写文件。
     checked_data_map = checked_data_map or {}
     if not records:
         return []
     processed: list[dict[str, Any]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(process_single_item, item, checked_data_map)
-            for item in records
-        ]
-        for future in tqdm(
-            concurrent.futures.as_completed(futures),
-            total=len(futures),
-            desc="处理中",
-        ):
-            result = future.result()
-            if result:
-                processed.append(result)
+    writer = JsonlBatchWriter(
+        output_file,
+        batch_size=save_batch_size,
+        flush_interval_seconds=flush_interval_seconds,
+    ) if output_file else None
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(process_single_item, item, checked_data_map)
+                for item in records
+            ]
+            for future in tqdm(
+                concurrent.futures.as_completed(futures),
+                total=len(futures),
+                desc="处理中",
+            ):
+                result = future.result()
+                if result:
+                    processed.append(result)
+                    if writer:
+                        writer.add(result)
+    finally:
+        if writer:
+            writer.close()
     return processed
 
 
@@ -295,7 +347,11 @@ def process_jsonl_file(
     max_workers: int = CONFIG.qc_max_workers,
     auto_save_batch: int = CONFIG.qc_auto_save_batch,
 ) -> list[dict[str, Any]]:
-    """处理质检主流程。"""
+    """处理质检主流程。
+
+    输入：质检源文件、历史已质检文件和输出文件。
+    输出：本次实际处理过的质检结果列表。
+    """
 
     checked_data_map = load_checked_data(checked_file_path)
     data_list: list[dict[str, Any]] = []
@@ -317,12 +373,9 @@ def process_jsonl_file(
         data_list,
         checked_data_map=checked_data_map,
         max_workers=max_workers,
+        output_file=final_output_path,
+        save_batch_size=auto_save_batch,
     )
-    for offset in range(0, len(processed), auto_save_batch):
-        auto_save_results(processed[offset : offset + auto_save_batch], final_output_path)
-    if len(processed) % auto_save_batch != 0:
-        remaining = processed[-(len(processed) % auto_save_batch) :]
-        auto_save_results(remaining, final_output_path)
     deduplicate_final_results(final_output_path)
     print(f"\n🎉 全部处理完成！最终有效结果：{len([item for item in processed if item])} 条")
     return processed
@@ -332,7 +385,11 @@ def main(
     input_file: str = CONFIG.qc_default_input_file,
     checked_file: str = CONFIG.qc_default_checked_file,
 ) -> list[dict[str, Any]]:
-    """命令行入口。"""
+    """命令行入口。
+
+    输入：默认质检输入与历史结果文件。
+    输出：质检结果列表。
+    """
 
     return process_jsonl_file(input_file, checked_file)
 

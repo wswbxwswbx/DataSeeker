@@ -5,20 +5,28 @@ from __future__ import annotations
 
 from typing import Any
 
-from 后端.产线.首轮生成 import run_first_round_records
-from 后端.产线.工具轮生成 import advance_react_turn
-from 后端.产线.质检生成 import run_qc_records
+from 后端.产线.执行类.首轮生成 import run_first_round_records
+from 后端.产线.执行类.工具轮生成 import advance_react_turn
+from 后端.产线.执行类.质检生成 import run_qc_records
 
 
 def run_first_round_stage(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """首轮阶段。"""
+    """首轮阶段。
+
+    输入：原始样本列表。
+    输出：补齐 `gemini_ann` 的首轮结果。
+    """
 
     # 首轮只负责把原始问答补成带 gemini_ann 的记录。
     return run_first_round_records(records)
 
 
 def run_react_stage(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """工具轮阶段。"""
+    """工具轮阶段。
+
+    输入：首轮或上一次 react 的结果。
+    输出：继续推进后的 react 结果。
+    """
 
     # react 阶段会在同一批记录上连续推进，直到不再产生新状态。
     current = records
@@ -31,14 +39,22 @@ def run_react_stage(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def run_qc_stage(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """质检阶段。"""
+    """质检阶段。
+
+    输入：react 完成后的记录。
+    输出：带 `label` / `reason` 的质检结果。
+    """
 
     # 质检阶段只做最终判定，不修改 react 产物的主结构。
     return run_qc_records(records)
 
 
 def run_pipeline(records: list[dict[str, Any]], *, max_turns: int = 3) -> list[dict[str, Any]]:
-    """统一执行首轮、工具轮和质检轮。"""
+    """统一执行首轮、工具轮和质检轮。
+
+    输入：原始记录列表。
+    输出：完整跑通三段后的最终结果。
+    """
 
     current = run_first_round_stage(records)
     for _ in range(max_turns):

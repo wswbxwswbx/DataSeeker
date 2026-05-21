@@ -7,13 +7,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from 后端.产线.首轮生成 import (
+from 后端.产线.执行类.首轮生成 import (
     build_first_round_messages,
     convert_image_path,
     load_raw_data,
 )
-from 后端.产线.配置 import PipelineConfig
-from 后端.产线.schema import FirstRoundRecord
+from 后端.产线.配置类.配置 import PipelineConfig
+from 后端.产线.配置类.schema import FirstRoundRecord
 
 
 def test_first_round_builds_system_and_user_messages():

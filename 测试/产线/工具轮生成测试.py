@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from 后端.产线.工具轮生成 import (
+from 后端.产线.执行类.工具轮生成 import (
     api_worker,
     advance_react_turn,
     build_api_messages,
@@ -15,7 +15,7 @@ from 后端.产线.工具轮生成 import (
     tool_worker,
     parse_tool_calls,
 )
-from 后端.产线.工具轮状态 import classify_react_state, classify_pipeline_state
+from 后端.产线.执行类.工具轮状态 import classify_react_state, classify_pipeline_state
 
 
 def test_parse_tool_calls_extracts_multiple_calls():
@@ -42,7 +42,7 @@ def test_execute_image_search_uses_full_image_when_bbox_missing():
 
 
 def test_build_api_messages_builds_first_round_messages(monkeypatch):
-    monkeypatch.setattr("后端.产线.工具轮生成.process_image", lambda _: "abc123")
+    monkeypatch.setattr("后端.产线.执行类.工具轮生成.process_image", lambda _: "abc123")
     context = {
         "status": "need_api_first",
         "question": "这是什么",
@@ -81,7 +81,7 @@ def test_advance_react_turn_keeps_summary_or_tool_state():
 
 
 def test_api_worker_builds_summary_round_after_tool_response(monkeypatch):
-    monkeypatch.setattr("后端.产线.工具轮生成.process_image", lambda _: "abc123")
+    monkeypatch.setattr("后端.产线.执行类.工具轮生成.process_image", lambda _: "abc123")
 
     def fake_call_model_api(messages):
         assert messages[-1]["content"].startswith("<tool_response>")
@@ -89,7 +89,7 @@ def test_api_worker_builds_summary_round_after_tool_response(monkeypatch):
             "content_parts": "这是结合工具结果得到的总结回复。",
         }
 
-    monkeypatch.setattr("后端.产线.工具轮生成.call_model_api", fake_call_model_api)
+    monkeypatch.setattr("后端.产线.执行类.工具轮生成.call_model_api", fake_call_model_api)
     context = {
         "id": 1,
         "status": "need_api_react",
@@ -123,7 +123,7 @@ def test_api_worker_builds_summary_round_after_tool_response(monkeypatch):
 
 
 def test_react_flow_runs_tool_round_then_summary_round(monkeypatch):
-    monkeypatch.setattr("后端.产线.工具轮生成.process_image", lambda _: "abc123")
+    monkeypatch.setattr("后端.产线.执行类.工具轮生成.process_image", lambda _: "abc123")
     context = {
         "id": 2,
         "status": "need_api_first",

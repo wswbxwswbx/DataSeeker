@@ -79,7 +79,7 @@
 ### 1. 造首轮数据
 
 ```bash
-./.venv/bin/python 迁移代码/造首轮数据.py
+./.venv/bin/python 迁移代码/造完整数据.py
 ```
 
 作用：

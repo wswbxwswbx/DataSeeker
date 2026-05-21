@@ -19,6 +19,7 @@ from tools.main import run_single_call
 
 from 后端.产线.配置类.配置 import PipelineConfig
 from 后端.产线.配置类.schema import FirstRoundRecord
+from 后端.产线.执行类.落盘 import JsonlBatchWriter
 
 
 CONFIG = PipelineConfig()
@@ -106,22 +107,36 @@ def run_first_round_records(
     system_prompt: str = CONFIG.first_round_system_prompt,
     model_name: str = CONFIG.first_round_model_name,
     max_workers: int = CONFIG.first_round_max_workers,
+    output_file: str | None = None,
+    save_batch_size: int = 50,
+    flush_interval_seconds: float = 3.0,
 ) -> list[dict[str, Any]]:
     """对内存中的首轮记录执行生成。"""
 
-    # 这层只负责并发生成，不负责文件写入。
+    # 这层负责并发生成，必要时也可以按小批次及时落盘。
     if not records:
         return []
     processed: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_tasks = [
-            executor.submit(process_first_round_record, record, system_prompt, model_name)
-            for record in records
-        ]
-        for future in tqdm(future_tasks, desc="处理进度"):
-            processed_data = future.result()
-            if processed_data:
-                processed.append(processed_data)
+    writer = JsonlBatchWriter(
+        output_file,
+        batch_size=save_batch_size,
+        flush_interval_seconds=flush_interval_seconds,
+    ) if output_file else None
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_tasks = [
+                executor.submit(process_first_round_record, record, system_prompt, model_name)
+                for record in records
+            ]
+            for future in tqdm(future_tasks, desc="处理进度"):
+                processed_data = future.result()
+                if processed_data:
+                    processed.append(processed_data)
+                    if writer:
+                        writer.add(processed_data)
+    finally:
+        if writer:
+            writer.close()
     return processed
 
 
@@ -231,16 +246,8 @@ def run_parallel_process(
         system_prompt=system_prompt,
         model_name=model_name,
         max_workers=max_workers,
+        output_file=output_file,
     )
-
-    write_lock = threading.Lock()
-    with open(output_file, "a", encoding="utf-8") as output_file_handle:
-        for processed_data in processed_records:
-            with write_lock:
-                output_file_handle.write(
-                    json.dumps(processed_data, ensure_ascii=False) + "\n"
-                )
-                output_file_handle.flush()
 
     deduplicate_jsonl(output_file)
     print("✅ 全部任务执行完成！")

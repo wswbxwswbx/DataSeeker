@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from 后端.产线.路径 import PipelinePaths
-from 后端.产线.配置 import PipelineConfig
+from 后端.产线.配置类.路径 import PipelinePaths
+from 后端.产线.配置类.配置 import PipelineConfig
 
 
 def test_pipeline_paths_points_to_data_dirs():

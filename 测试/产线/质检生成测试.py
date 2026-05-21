@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from 后端.产线.质检生成 import (
+from 后端.产线.执行类.质检生成 import (
     build_qc_prompt,
     deduplicate_final_results,
     extract_user_query,
@@ -60,7 +60,7 @@ def test_build_qc_prompt_contains_core_sections():
 
 
 def test_default_qc_paths_use_data_directory():
-    from 后端.产线.配置 import PipelineConfig
+    from 后端.产线.配置类.配置 import PipelineConfig
 
     config = PipelineConfig()
 

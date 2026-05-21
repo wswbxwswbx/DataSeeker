@@ -16,7 +16,7 @@ from typing import Any
 from tqdm import tqdm
 
 from 后端.产线.配置类.配置 import PipelineConfig
-from 后端.产线.工具轮状态 import (
+from 后端.产线.执行类.工具轮状态 import (
     REACT_FINAL_STATES,
     REACT_NEED_API_STATES,
     classify_pipeline_state,
@@ -27,6 +27,7 @@ from tools.dataset_utils import process_image
 from tools.main import run_single_call
 from tools.utils import extract_rag_plan
 from tools.vision_agg import extWebInfo, get_9_position, get_webInfo, img2base64
+from 后端.产线.执行类.落盘 import JsonlBatchWriter
 
 
 CONFIG = PipelineConfig()
@@ -83,7 +84,11 @@ def deduplicate_list(input_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def clean_data_item(data_item: dict[str, Any]) -> None:
-    """清理对话与标注数据中的重复/无效内容。"""
+    """清理对话与标注数据中的重复/无效内容。
+
+    输入：包含 `messages` 的单条记录。
+    输出：原地修改 `messages`，删除重复 assistant 文本和明显的垃圾输出。
+    """
 
     messages = data_item.get("messages")
     if not messages:
@@ -103,7 +108,11 @@ def clean_data_item(data_item: dict[str, Any]) -> None:
 
 
 def resolve_image_path(image_id: str) -> str:
-    """把原始图片路径转换成本地可访问路径。"""
+    """把原始图片路径转换成本地可访问路径。
+
+    输入：数据集里的原始 `image_id`。
+    输出：本机可直接读取的图片绝对路径。
+    """
 
     image_name = os.path.basename(image_id)
     if "huiliu" in image_id:
@@ -117,7 +126,11 @@ def resolve_image_path(image_id: str) -> str:
 
 
 def build_react_context(record: dict[str, Any]) -> dict[str, Any]:
-    """把原始记录整理成 react 阶段需要的上下文。"""
+    """把原始记录整理成 react 阶段需要的上下文。
+
+    输入：首轮产物或历史续跑记录。
+    输出：统一结构的上下文字典，后续 `advance_react_turn` 直接消费。
+    """
 
     image_id = str(record.get("image_id") or record.get("image") or "")
     image_path = str(record.get("image_path") or (resolve_image_path(image_id) if image_id else ""))
@@ -140,7 +153,11 @@ def build_react_context(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def advance_react_turn(data_item: dict[str, Any]) -> dict[str, Any]:
-    """推进一次工具轮状态。"""
+    """推进一次工具轮状态。
+
+    输入：单条记录当前的 react 状态。
+    输出：更新后的上下文，可能新增 assistant 回复或 tool_response。
+    """
 
     state = classify_react_state(data_item)
     if state in REACT_FINAL_STATES:
@@ -169,7 +186,11 @@ def advance_react_turn(data_item: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_react_record(record: dict[str, Any], max_turns: int = 3) -> dict[str, Any]:
-    """把单条记录推进到 react 阶段结束。"""
+    """把单条记录推进到 react 阶段结束。
+
+    输入：一条完整样本。
+    输出：包含 react 最终状态的上下文。
+    """
 
     context = build_react_context(record)
     for _ in range(max_turns):
@@ -191,7 +212,11 @@ def run_react_records(
     records: list[dict[str, Any]],
     max_turns: int = CONFIG.react_max_turns,
 ) -> list[dict[str, Any]]:
-    """把一批记录完整跑完 react 阶段。"""
+    """把一批记录完整跑完 react 阶段。
+
+    输入：内存中的记录列表。
+    输出：每条记录的 react 结果列表。
+    """
 
     if not records:
         return []
@@ -202,7 +227,11 @@ def run_react_records(
 
 
 def deduplicate_output_file(output_file: str = CONFIG.react_output_file) -> None:
-    """输出文件按 ID 去重，保留最新有效数据。"""
+    """输出文件按 ID 去重，保留最新有效数据。
+
+    输入：落盘后的 react JSONL 文件路径。
+    输出：原文件被原地重写，只保留每个 id 的最新有效记录。
+    """
 
     if not os.path.exists(output_file):
         return
@@ -227,7 +256,11 @@ def deduplicate_output_file(output_file: str = CONFIG.react_output_file) -> None
 
 
 def safe_write_jsonl(item: dict[str, Any], output_file: str = CONFIG.react_output_file) -> None:
-    """线程安全写入单条数据。"""
+    """线程安全写入单条数据。
+
+    输入：单条结果和目标 JSONL 文件。
+    输出：追加一行记录到文件。
+    """
 
     with FILE_LOCK:
         with open(output_file, "a", encoding="utf-8") as file:
@@ -236,7 +269,11 @@ def safe_write_jsonl(item: dict[str, Any], output_file: str = CONFIG.react_outpu
 
 
 def set_proxy(enable: bool) -> None:
-    """设置或关闭代理。"""
+    """设置或关闭代理。
+
+    输入：是否启用 react 阶段代理。
+    输出：修改当前进程环境变量。
+    """
 
     if enable:
         os.environ["HTTP_PROXY"] = CONFIG.proxy_react
@@ -247,7 +284,11 @@ def set_proxy(enable: bool) -> None:
 
 
 def load_processed_records(output_file: str = CONFIG.react_output_file) -> dict[int, dict[str, Any]]:
-    """加载已处理的历史记录。"""
+    """加载已处理的历史记录。
+
+    输入：历史 react 输出文件。
+    输出：按 id 索引的记录字典，供断点续跑使用。
+    """
 
     records: dict[int, dict[str, Any]] = {}
     try:
@@ -269,7 +310,11 @@ def build_task_contexts(
     exist_records: dict[int, dict[str, Any]],
     input_file: str = CONFIG.react_input_file,
 ) -> list[dict[str, Any]]:
-    """构建待处理任务上下文。"""
+    """构建待处理任务上下文。
+
+    输入：待跑批次大小、已处理记录、react 输入文件。
+    输出：每条任务的标准上下文，供 API 线程池和工具线程池复用。
+    """
 
     contexts: list[dict[str, Any]] = []
     with open(input_file, "r", encoding="utf-8") as file:
@@ -297,7 +342,11 @@ def build_task_contexts(
 
 
 def call_model_api(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """调用模型 API。"""
+    """调用模型 API。
+
+    输入：OpenAI/Gemini 风格消息列表。
+    输出：模型返回字典，失败���返回 None。
+    """
 
     try:
         model = random.choice(list(CONFIG.react_model_list))
@@ -309,7 +358,11 @@ def call_model_api(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def build_api_messages(context: dict[str, Any]) -> list[dict[str, Any]]:
-    """构建 API 请求消息。"""
+    """构建 API 请求消息。
+
+    输入：单条任务上下文。
+    输出：可直接传给 `run_single_call` 的消息列表。
+    """
 
     img_b64 = process_image(context["image_path"])
     user_content = [
@@ -336,7 +389,11 @@ def build_api_messages(context: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def parse_tool_calls(response: str) -> list[dict[str, Any]]:
-    """解析工具调用指令。"""
+    """解析工具调用指令。
+
+    输入：模型输出文本。
+    输出：解析出的工具调用列表，供工具轮逐个执行。
+    """
 
     tools: list[dict[str, Any]] = []
     for content in extract_rag_plan(response, r"<tool_call>(.*?)</tool_call>"):
@@ -349,7 +406,11 @@ def parse_tool_calls(response: str) -> list[dict[str, Any]]:
 
 
 def execute_text_search(query_list: list[str]) -> list[str]:
-    """执行文本搜索。"""
+    """执行文本搜索。
+
+    输入：一组搜索词。
+    输出：每个搜索词对应的整理后结果文本。
+    """
 
     results: list[str] = []
     for query in query_list:
@@ -362,7 +423,11 @@ def execute_image_search(
     bounding_box: list[int] | list[float] | None,
     image_path: str,
 ) -> list[str]:
-    """执行图片搜索。"""
+    """执行图片搜索。
+
+    输入：归一化 bbox 和图片路径。
+    输出：图搜返回的文本列表。
+    """
 
     if bounding_box:
         valid_bbox = [value / 1000 for value in bounding_box]
@@ -398,7 +463,11 @@ def execute_image_search(
 
 
 def api_worker(context: dict[str, Any]) -> dict[str, Any]:
-    """API 执行任务。"""
+    """API 执行任务。
+
+    输入：react 上下文。
+    输出：补充 assistant 初始回复后的上下文。
+    """
 
     try:
         context = dict(context)
@@ -425,7 +494,11 @@ def api_worker(context: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_worker(context: dict[str, Any]) -> dict[str, Any]:
-    """工具执行任务。"""
+    """工具执行任务。
+
+    输入：已经产生 tool_call 的 react 上下文。
+    输出：补充 `<tool_response>` 之后的上下文，供总结轮继续生成。
+    """
 
     try:
         data = context["data"]
@@ -436,6 +509,7 @@ def tool_worker(context: dict[str, Any]) -> dict[str, Any]:
                 {"role": "assistant", "content": last_ann.get("content_parts", "")}
             )
         tool_results: list[str] = []
+        # 模型可能一次发多个工具调用，这里逐个执行并合并结果。
         for tool in parse_tool_calls(messages[-1]["content"]):
             try:
                 func = ast.literal_eval(str(tool)).get("name")
@@ -476,25 +550,39 @@ def run_tasks(
     worker: Any,
     desc: str,
     output_file: str = CONFIG.react_output_file,
+    save_batch_size: int = 20,
+    flush_interval_seconds: float = 3.0,
 ) -> None:
-    """并发执行任务。"""
+    """并发执行任务。
+
+    输入：待处理任务、worker 函数和输出文件。
+    输出：结果直接落盘，不返回列表。
+    """
 
     if not items:
         return
     set_proxy(enable=("api" in worker.__name__))
-    with concurrent.futures.ThreadPoolExecutor(CONFIG.react_max_workers) as executor:
-        futures = [executor.submit(worker, item) for item in items]
-        for future in tqdm(
-            concurrent.futures.as_completed(futures),
-            total=len(futures),
-            desc=desc,
-        ):
-            try:
-                result = future.result()
-                if result and result["status"] != "error":
-                    safe_write_jsonl(result["data"], output_file=output_file)
-            except Exception as exc:
-                logger.error("任务失败：%s", exc)
+    writer = JsonlBatchWriter(
+        output_file,
+        batch_size=save_batch_size,
+        flush_interval_seconds=flush_interval_seconds,
+    )
+    try:
+        with concurrent.futures.ThreadPoolExecutor(CONFIG.react_max_workers) as executor:
+            futures = [executor.submit(worker, item) for item in items]
+            for future in tqdm(
+                concurrent.futures.as_completed(futures),
+                total=len(futures),
+                desc=desc,
+            ):
+                try:
+                    result = future.result()
+                    if result and result["status"] != "error":
+                        writer.add(result["data"])
+                except Exception as exc:
+                    logger.error("任务失败：%s", exc)
+    finally:
+        writer.close()
 
 
 def run_react_file(
@@ -503,7 +591,11 @@ def run_react_file(
     batch_size: int = CONFIG.react_batch_size,
     max_turns: int = CONFIG.react_max_turns,
 ) -> list[dict[str, Any]]:
-    """按文件执行 react 阶段并落盘。"""
+    """按文件执行 react 阶段并落盘。
+
+    输入：react 输入文件和输出文件。
+    输出：本次 batch 的上下文列表，方便后续继续串质检。
+    """
 
     exist_records = load_processed_records(output_file)
     tasks = build_task_contexts(batch_size, exist_records, input_file=input_file)
@@ -528,7 +620,11 @@ def main(
     input_file: str = CONFIG.react_input_file,
     output_file: str = CONFIG.react_output_file,
 ) -> None:
-    """执行单批工具轮主流程。"""
+    """执行单批工具轮主流程。
+
+    输入：批大小、输入文件、输出文件。
+    输出：直接写盘，不返回数据。
+    """
 
     logger.info("批次大小：%s", batch_size)
     run_react_file(
@@ -540,7 +636,10 @@ def main(
 
 
 def run_tasks_loop(max_turns: int = CONFIG.react_max_turns) -> None:
-    """沿用旧脚本的多轮入口。"""
+    """沿用旧脚本的多轮入口。
+
+    这是兼容旧命令的壳，实际仍然走统一 react 文件流程。
+    """
 
     deduplicate_output_file()
     run_react_file(max_turns=max_turns)

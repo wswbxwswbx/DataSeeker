@@ -11,7 +11,11 @@ REACT_NEED_API_STATES = {"need_api_first", "need_api_react"}
 
 
 def classify_pipeline_state(data_item: dict[str, Any]) -> str:
-    """根据完整数据判断该进入哪一段产线。"""
+    """根据完整数据判断该进入哪一段产线。
+
+    输入：一条完整记录，通常包含 question、messages、final_gemini_ann。
+    输出：状态字符串，如 `no_gemini`、`need_api_first`、`need_tool`、`done`。
+    """
 
     # 先判断是否已经有首轮结果，再看是否轮到工具轮或总结轮。
     try:
@@ -43,7 +47,11 @@ def classify_pipeline_state(data_item: dict[str, Any]) -> str:
 
 
 def classify_react_state(data_item: dict[str, Any]) -> str:
-    """根据 react 消息判断当前状态。"""
+    """根据 react 消息判断当前状态。
+
+    输入：react 阶段中的单条记录。
+    输出：`need_api_first`、`need_api_react`、`need_tool`、`done` 或 `error`。
+    """
 
     # react 阶段只关心当前消息链，不再回头看原始文件结构。
     messages = data_item.get("messages", [])
