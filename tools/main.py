@@ -20,13 +20,25 @@ def _flatten_text(messages):
 def run_single_call(messages, model=None):
     prompt = _flatten_text(messages)
     prompt_low = prompt.lower()
+    last_content = messages[-1].get("content", "") if messages else ""
+    if isinstance(last_content, list):
+        last_content = "\n".join(
+            part.get("text", "")
+            for part in last_content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    last_content = str(last_content)
 
     if "请你作为数据质检员" in prompt or "质检" in prompt:
         content_parts = '{"label":"合格","reason":""}'
+    elif "<tool_response>" in last_content:
+        content_parts = "我结合刚查到的信息看，这个带老虎的徽章是马来西亚国徽，常用来代表国家身份与官方纪念意义。"
     elif "tool调用" in prompt or "tool_call" in prompt_low or "react" in prompt_low or "工具" in prompt:
         content_parts = (
-            "<think>mock</think>"
-            "<tool_call>{'name':'text_search','input_schema':{'query_list':['纪念碑']}}</tool_call>"
+            "好的呢，我这就去查查这个徽章的来历。"
+            "<think>先识别纪念碑，再查徽章对应的国家符号含义。</think>"
+            "<tool_call>{'name':'image_search','input_schema':{'bounding_box':[725,439,860,678]}}</tool_call>"
+            "<tool_call>{'name':'text_search','input_schema':{'query_list':['马来西亚国徽含义','国家英雄纪念碑 徽章']}}</tool_call>"
         )
     else:
         content_parts = "这是一个 mock 回复。"

@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from 后端.产线.质检生成 import (
     build_qc_prompt,
+    deduplicate_final_results,
     extract_user_query,
     load_checked_data,
     process_jsonl_file,
@@ -58,6 +59,15 @@ def test_build_qc_prompt_contains_core_sections():
     assert "助手最终输出答案final_answer" in prompt
 
 
+def test_default_qc_paths_use_data_directory():
+    from 后端.产线.配置 import PipelineConfig
+
+    config = PipelineConfig()
+
+    assert config.qc_default_input_file == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl"
+    assert config.qc_default_checked_file == "数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl"
+
+
 def test_process_jsonl_file_reuses_checked_result(tmp_path):
     input_file = tmp_path / "input.jsonl"
     checked_file = tmp_path / "checked.jsonl"
@@ -94,3 +104,22 @@ def test_process_jsonl_file_reuses_checked_result(tmp_path):
 
     assert result == [{"id": 1, "label": "合格", "reason": ""}]
     assert output_file.exists()
+
+
+def test_deduplicate_final_results_keeps_id_zero(tmp_path):
+    output_file = tmp_path / "output.jsonl"
+    output_file.write_text(
+        json.dumps({"id": 0, "label": "合格"}, ensure_ascii=False) + "\n"
+        + json.dumps({"id": 1, "label": "丢弃"}, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    deduplicate_final_results(str(output_file))
+
+    content = output_file.read_text(encoding="utf-8").strip().splitlines()
+    parsed = [json.loads(line) for line in content]
+    assert parsed == [
+        {"id": 0, "label": "合格"},
+        {"id": 1, "label": "丢弃"},
+    ]

@@ -7,7 +7,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from 后端.产线.首轮生成 import build_first_round_messages, convert_image_path
+from 后端.产线.首轮生成 import (
+    build_first_round_messages,
+    convert_image_path,
+    load_raw_data,
+)
+from 后端.产线.配置 import PipelineConfig
 from 后端.产线.schema import FirstRoundRecord
 
 
@@ -36,3 +41,25 @@ def test_convert_image_path_keeps_current_rule():
         r"C:\Users\w00848649\Downloads\huiliu\huiliu0_sample",
         "12.jpg",
     )
+
+
+def test_default_first_round_input_points_to_sample_file():
+    config = PipelineConfig()
+
+    assert config.first_round_raw_data_file == "数据/01-输入样例/样例_输入.jsonl"
+
+
+def test_default_intermediate_output_paths_use_data_directory():
+    config = PipelineConfig()
+
+    assert config.first_round_output_file == "数据/03-中间产物/02_gemini_conv.jsonl"
+    assert config.react_input_file == "数据/03-中间产物/02_gemini_conv.jsonl"
+    assert config.react_output_file == "数据/03-中间产物/03_gemini_conv.jsonl"
+
+
+def test_load_raw_data_supports_jsonl_sample_file():
+    records = load_raw_data("数据/01-输入样例/样例_输入.jsonl")
+
+    assert len(records) == 3
+    assert records[0]["id"] == 1
+    assert "image_id" in records[0]

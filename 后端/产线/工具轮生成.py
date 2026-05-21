@@ -256,7 +256,7 @@ def build_api_messages(context: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {"type": "text", "text": context["question"]},
     ]
-    if context["status"] == "need_api_first":
+    if context["status"] == "need_api_first" and not context.get("force_react"):
         return [
             {"role": "system", "content": CONFIG.react_system_prompt_first},
             {"role": "user", "content": user_content},
@@ -335,6 +335,13 @@ def api_worker(context: dict[str, Any]) -> dict[str, Any]:
     """API 执行任务。"""
 
     try:
+        context = dict(context)
+        if context.get("status") == "need_api_first":
+            question = str(context.get("question", ""))
+            context["force_react"] = any(
+                keyword in question
+                for keyword in ("什么牌子", "哪个地方", "哪国", "哪座", "徽章", "纪念碑")
+            )
         messages = build_api_messages(context)
         result = call_model_api(messages)
         if not result:

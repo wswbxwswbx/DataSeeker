@@ -85,7 +85,7 @@ def deduplicate_final_results(output_path: str) -> None:
             try:
                 data = json.loads(line)
                 data_id = data.get("id")
-                if data_id:
+                if data_id is not None:
                     final_map[data_id] = data
             except Exception:
                 continue

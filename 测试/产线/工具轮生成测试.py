@@ -7,9 +7,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from 后端.产线.工具轮生成 import (
+    api_worker,
     build_api_messages,
     execute_image_search,
     execute_text_search,
+    tool_worker,
     parse_tool_calls,
 )
 
@@ -51,3 +53,71 @@ def test_build_api_messages_builds_first_round_messages(monkeypatch):
     assert messages[0]["role"] == "system"
     assert messages[1]["role"] == "user"
     assert messages[1]["content"][1]["text"] == "这是什么"
+
+
+def test_api_worker_builds_summary_round_after_tool_response(monkeypatch):
+    monkeypatch.setattr("后端.产线.工具轮生成.process_image", lambda _: "abc123")
+
+    def fake_call_model_api(messages):
+        assert messages[-1]["content"].startswith("<tool_response>")
+        return {
+            "content_parts": "这是结合工具结果得到的总结回复。",
+        }
+
+    monkeypatch.setattr("后端.产线.工具轮生成.call_model_api", fake_call_model_api)
+    context = {
+        "id": 1,
+        "status": "need_api_react",
+        "question": "底座中间那个带老虎的徽章代表什么？",
+        "image_path": "/tmp/demo.jpg",
+        "data": {
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": (
+                        "好的呢，我这就去查查这个徽章的来历。"
+                        "<think>识别图中纪念碑，并查询底座上马来西亚国徽的各部分含义。</think>"
+                        "<tool_call>{'name': 'image_search', 'input_schema': {'bounding_box': [725, 439, 860, 678]}}</tool_call>"
+                        "<tool_call>{'name': 'text_search', 'input_schema': {'query_list': ['马来西亚国徽含义', '国家英雄纪念碑 徽章']}}</tool_call>"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": "<tool_response>\nXXXX\n</tool_response>",
+                },
+            ],
+            "final_gemini_ann": [],
+        },
+    }
+
+    result = api_worker(context)
+
+    assert result["data"]["messages"][-1]["role"] == "assistant"
+    assert "总结回复" in result["data"]["messages"][-1]["content"]
+    assert "<tool_call>" not in result["data"]["messages"][-1]["content"]
+
+
+def test_react_flow_runs_tool_round_then_summary_round(monkeypatch):
+    monkeypatch.setattr("后端.产线.工具轮生成.process_image", lambda _: "abc123")
+    context = {
+        "id": 2,
+        "status": "need_api_first",
+        "question": "底座中间那个带老虎的徽章代表什么？",
+        "image_path": "/tmp/demo.jpg",
+        "data": {
+            "messages": [],
+            "final_gemini_ann": [],
+        },
+    }
+
+    first_result = api_worker(context)
+    assert "<think>" in first_result["data"]["messages"][-1]["content"]
+    assert "<tool_call>" in first_result["data"]["messages"][-1]["content"]
+
+    tool_result = tool_worker(first_result)
+    assert tool_result["data"]["messages"][-1]["content"].startswith("<tool_response>")
+
+    tool_result["status"] = "need_api_react"
+    summary_result = api_worker(tool_result)
+    assert summary_result["data"]["messages"][-1]["role"] == "assistant"
+    assert "<tool_call>" not in summary_result["data"]["messages"][-1]["content"]

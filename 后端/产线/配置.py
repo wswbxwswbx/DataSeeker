@@ -20,12 +20,12 @@ class PipelineConfig:
     qc_image_root_base: str = r"D:\vqa_dsvl_dataset\vqa_dsvl_dataset"
     qc_image_root_huiliu: str = r"C:\Users\w00848649\Downloads\huiliu\huiliu0_sample"
 
-    first_round_raw_data_file: str = "./raw/processed_prompts.json"
-    first_round_output_file: str = "process_data/02_gemini_conv.jsonl"
-    react_input_file: str = "process_data/02_gemini_conv.jsonl"
-    react_output_file: str = "process_data/03_gemini_conv.jsonl"
-    qc_default_input_file: str = "gemini_conv_qwen_img_shuffle.jsonl"
-    qc_default_checked_file: str = "gemini_conv_qwen_img_shuffle_checked.jsonl"
+    first_round_raw_data_file: str = "数据/01-输入样例/样例_输入.jsonl"
+    first_round_output_file: str = "数据/03-中间产物/02_gemini_conv.jsonl"
+    react_input_file: str = "数据/03-中间产物/02_gemini_conv.jsonl"
+    react_output_file: str = "数据/03-中间产物/03_gemini_conv.jsonl"
+    qc_default_input_file: str = "数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl"
+    qc_default_checked_file: str = "数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl"
 
     first_round_model_name: str = "gemini-3-flash-preview"
     react_model_list: tuple[str, ...] = ("gemini-3-flash-preview",)

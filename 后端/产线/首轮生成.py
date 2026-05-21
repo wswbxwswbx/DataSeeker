@@ -139,6 +139,27 @@ def build_task_list(
     return task_list
 
 
+def load_raw_data(raw_data_file: str) -> list[dict[str, Any]]:
+    """读取首轮输入数据，兼容 JSONL 和 JSON 数组。"""
+
+    with open(raw_data_file, "r", encoding="utf-8") as f:
+        content = f.read().strip()
+
+    if not content:
+        return []
+
+    if content[0] == "[":
+        return json.loads(content)
+
+    records: list[dict[str, Any]] = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        records.append(json.loads(line))
+    return records
+
+
 def run_parallel_process(
     raw_data_file: str = CONFIG.first_round_raw_data_file,
     output_file: str = CONFIG.first_round_output_file,
@@ -168,8 +189,7 @@ def run_parallel_process(
                 except Exception:
                     continue
 
-    with open(raw_data_file, "r", encoding="utf-8") as f:
-        all_raw_data = json.load(f)
+    all_raw_data = load_raw_data(raw_data_file)
 
     task_list = build_task_list(all_raw_data, processed_ids, batch_size)
     print(f"待处理任务数量: {len(task_list)}")
