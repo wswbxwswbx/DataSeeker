@@ -15,7 +15,7 @@ from typing import Any
 import urllib3
 from tqdm import tqdm
 
-from 后端.产线.配置 import PipelineConfig
+from 后端.产线.配置类.配置 import PipelineConfig
 from tools.main import run_single_call
 
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)

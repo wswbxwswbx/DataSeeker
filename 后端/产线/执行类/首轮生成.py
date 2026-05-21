@@ -17,8 +17,8 @@ from tqdm import tqdm
 from tools.dataset_utils import process_image
 from tools.main import run_single_call
 
-from 后端.产线.配置 import PipelineConfig
-from 后端.产线.schema import FirstRoundRecord
+from 后端.产线.配置类.配置 import PipelineConfig
+from 后端.产线.配置类.schema import FirstRoundRecord
 
 
 CONFIG = PipelineConfig()

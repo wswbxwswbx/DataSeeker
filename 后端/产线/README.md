@@ -2,75 +2,116 @@
 
 这里放数据产线的公共目录约定、配置、数据契约和统一编排逻辑。
 
-## 这层在做什么
+## 目录结构
 
-产线分成三段：
-
-1. 首轮生成：根据图片和问题生成第一版回答，产出 `gemini_ann`
-2. 工具轮：根据首轮结果推进 `think` / `tool_call` / `tool_response` / 总结轮
-3. 质检轮：检查最终对话和答案是否合理，输出 `label` / `reason`
-
-现在的主入口不是各自乱跑，而是统一走 `后端/产线/流水线.py`。
-
-## 目录说明
-
-- `路径.py`：统一路径定义，描述输入、中间产物、质检输出放在哪
-- `配置.py`：产线默认参数、模型名、prompt、文件路径
-- `schema.py`：首轮、工具轮、质检轮共用的数据结构
-- `工具轮状态.py`：只负责判断当前记录该走哪一步
-- `首轮生成.py`：首轮生成逻辑，负责补出 `gemini_ann`
-- `工具轮生成.py`：工具轮逻辑，负责构建上下文、调用工具、推进总结轮
-- `质检生成.py`：质检逻辑，负责读取对话并生成 `label` / `reason`
+- `配置类/路径.py`：统一路径定义
+- `配置类/配置.py`：产线默认参数、prompt、文件路径
+- `配置类/schema.py`：首轮、工具轮、质检轮共用的数据结构
+- `执行类/首轮生成.py`：首轮生成逻辑，负责补出 `gemini_ann`
+- `执行类/工具轮状态.py`：只负责判断当前记录该走哪一步
+- `执行类/工具轮生成.py`：工具轮逻辑，负责构建上下文、调用工具、推进总结轮
+- `执行类/质检生成.py`：质检逻辑，负责读取对话并生成 `label` / `reason`
 - `流水线.py`：统一编排器，把三段串起来
 
-## 数据流
+### 常用接口
 
-统一的数据流大致是：
+- `执行类/首轮生成.py`
+  - `load_raw_data(...)`
+  - `run_first_round_records(...)`
+  - `run_parallel_process(...)`
+- `执行类/工具轮状态.py`
+  - `classify_pipeline_state(...)`
+  - `classify_react_state(...)`
+- `执行类/工具轮生成.py`
+  - `build_react_context(...)`
+  - `advance_react_turn(...)`
+  - `run_react_record(...)`
+  - `run_react_records(...)`
+  - `run_react_file(...)`
+  - `run_tasks_loop(...)`
+- `执行类/质检生成.py`
+  - `process_single_item(...)`
+  - `run_qc_records(...)`
+  - `process_jsonl_file(...)`
+- `流水线.py`
+  - `run_first_round_stage(records)`
+  - `run_react_stage(records)`
+  - `run_qc_stage(records)`
+  - `run_pipeline(records, max_turns=3)`
+
+## 整体流程
+
+产线按下面的顺序跑：
 
 `样例输入` -> `首轮生成` -> `工具轮` -> `质检轮`
 
-对应默认文件是：
+默认数据文件是：
 
 - `数据/01-输入样例/样例_输入.jsonl`
 - `数据/03-中间产物/02_gemini_conv.jsonl`
 - `数据/03-中间产物/03_gemini_conv.jsonl`
 - `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
 
-## 主要入口
+## 每一段在做什么
 
-### 1. 统一入口
+### 首轮生成
 
-如果你想直接跑完整流程，优先看 `后端/产线/流水线.py`。
+首轮只做一件事：把原始图片问答补成带 `gemini_ann` 的结果。
 
-它暴露三个阶段函数：
+相关接口主要看 `执行类/首轮生成.py`：
+
+- `load_raw_data(...)`
+- `run_first_round_records(...)`
+- `run_parallel_process(...)`
+
+### 工具轮
+
+工具轮最容易绕，所以单独拆成了两部分：
+
+- `执行类/工具轮状态.py`：判断当前该走 `need_api_first`、`need_tool`、`need_api_react`、`done` 哪一步
+- `执行类/工具轮生成.py`：真正执行首轮 prompt、工具调用、工具回填和总结轮
+
+工具轮的核心流程是：
+
+1. 构建 react 上下文
+2. 生成 `think` 和 `tool_call`
+3. 执行 `image_search` / `text_search`
+4. 写回 `<tool_response>`
+5. 再让模型输出总结轮
+
+`run_react_records(...)` 是内存版工具轮入口，`run_react_file(...)` 是文件版工具轮入口；`run_tasks_loop(...)` 只是旧脚本兼容壳。
+
+### 质检轮
+
+质检轮读取对话、工具过程和最终答案，输出：
+
+- `label`
+- `reason`
+
+相关接口主要看 `执行类/质检生成.py`：
+
+- `process_single_item(...)`
+- `run_qc_records(...)`
+- `process_jsonl_file(...)`
+
+其中 `run_qc_records(...)` 适合统一流水线直接调用，`process_jsonl_file(...)` 适合旧的 JSONL 文件式流程。
+
+## 统一入口
+
+现在统一编排在 `流水线.py` 里：
 
 - `run_first_round_stage(records)`
 - `run_react_stage(records)`
 - `run_qc_stage(records)`
-
-以及一个总入口：
-
 - `run_pipeline(records, max_turns=3)`
 
-这个总入口的思路是：先首轮，再推进工具轮，最后做质检。
+如果你想把一批内存记录完整跑完，优先看 `run_pipeline`。
 
-### 2. 旧脚本入口
+`run_react_stage(records)` 会在同一批记录上连续推进 react 状态，直到不再变化或者达到上限。
 
-`迁移代码/造首轮数据.py`、`迁移代码/造工具总结轮数据.py`、`迁移代码/质检数据.py` 现在都只是薄包装，主要用来兼容旧调用方式。
+## 旧入口
 
-## 工具轮怎么理解
-
-工具轮最容易绕晕，所以单独说明一下。
-
-它不是简单的一次“生成回答”，而是一个状态推进过程：
-
-1. 先判断当前记录是否需要首轮、工具调用或总结
-2. 如果需要，生成 `think` 和 `tool_call`
-3. 根据 `tool_call` 里的指令执行图片搜图或文本搜索
-4. 把工具结果塞回 `<tool_response>`
-5. 再让模型基于工具结果输出总结轮
-
-所以工具轮里最关键的不是“输出什么”，而是“当前该走哪一步”。
+`迁移代码/造首轮数据.py`、`迁移代码/造工具总结轮数据.py`、`迁移代码/质检数据.py` 现在只是薄包装，主要兼容旧命令。
 
 ## 常用测试
 
@@ -80,18 +121,19 @@
 - `测试/产线/流水线测试.py`
 - `测试/tools_main测试.py`
 
-建议先跑这些：
+建议先跑：
 
 ```bash
 ./.venv/bin/pytest 测试/产线 -q
 ./.venv/bin/pytest 测试/tools_main测试.py -q
 ```
 
-## 读代码时的建议顺序
+## 读代码的顺序
 
-1. 先看 `配置.py` 和 `路径.py`
-2. 再看 `工具轮状态.py`
-3. 再看 `流水线.py`
-4. 最后看 `首轮生成.py`、`工具轮生成.py`、`质检生成.py`
+1. `配置类/配置.py`
+2. `配置类/路径.py`
+3. `执行类/工具轮状态.py`
+4. `流水线.py`
+5. `执行类/首轮生成.py`、`执行类/工具轮生成.py`、`执行类/质检生成.py`
 
-这样比较容易把“配置、状态、编排、执行”分开理解。
+这样最容易把“配置、状态、编排、执行”分开理解。

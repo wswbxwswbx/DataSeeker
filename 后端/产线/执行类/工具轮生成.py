@@ -15,7 +15,7 @@ from typing import Any
 
 from tqdm import tqdm
 
-from 后端.产线.配置 import PipelineConfig
+from 后端.产线.配置类.配置 import PipelineConfig
 from 后端.产线.工具轮状态 import (
     REACT_FINAL_STATES,
     REACT_NEED_API_STATES,
