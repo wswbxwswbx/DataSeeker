@@ -262,9 +262,15 @@ def run_parallel_process(
 
 def main() -> None:
     """命令行入口。"""
-    from 后端.产线.应用层.首轮服务 import run_first_round_main
+    from 后端.产线.应用层.生成服务 import run_generation_file
 
-    run_first_round_main()
+    os.environ["HTTP_PROXY"] = CONFIG.proxy_first_round
+    os.environ["HTTPS_PROXY"] = CONFIG.proxy_first_round
+    run_generation_file(
+        input_file=CONFIG.first_round_raw_data_file,
+        output_file=CONFIG.react_output_file,
+        max_steps=CONFIG.react_max_turns,
+    )
 
 
 if __name__ == "__main__":
