@@ -10,7 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from 后端.产线.执行类.质检生成 import (
     apply_qc_stage_to_record,
     build_default_qc_stages,
+    build_stage_input_payload,
     build_qc_prompt,
+    create_last_turn_text_payload,
+    create_overall_text_payload,
     filter_jsonl_file_inplace,
     filter_records_by_qc_threshold,
     extract_result_content_text,
@@ -152,6 +155,104 @@ def test_build_default_qc_stages_contains_expected_modes():
 
     assert stages["overall_quality"]["mode"] == "text_image"
     assert stages["continuation_quality"]["mode"] == "text"
+    assert stages["continuation_quality"]["text_creator"] == "last_turn"
+
+
+def test_create_overall_text_payload_uses_full_qc_messages():
+    record = {
+        "conversations": [
+            {"role": "system", "content": "x"},
+            {"role": "user", "content": "<image>\n问题"},
+            {"role": "assistant", "content": "第一轮回复"},
+            {"role": "user", "content": "<tool_response>\n工具结果</tool_response>"},
+            {"role": "assistant", "content": "第二轮回复"},
+        ],
+    }
+    payload = create_overall_text_payload(record)
+
+    assert "第一轮回复" in payload["message"]
+    assert payload["final_answer"] == "第二轮回复"
+
+
+def test_create_last_turn_text_payload_uses_only_last_turn():
+    record = {
+        "conversations": [
+            {"role": "system", "content": "x"},
+            {"role": "user", "content": "<image>\n问题"},
+            {"role": "assistant", "content": "第一轮回复"},
+            {"role": "user", "content": "<tool_response>\n工具结果</tool_response>"},
+            {"role": "assistant", "content": "第二轮回复"},
+        ],
+    }
+    payload = create_last_turn_text_payload(record)
+
+    assert "第二轮回复" in payload["message"]
+    assert "第一轮回复" not in payload["message"]
+    assert payload["final_answer"] == "第二轮回复"
+
+
+def test_build_stage_input_payload_uses_named_text_creator():
+    record = {
+        "conversations": [
+            {"role": "system", "content": "x"},
+            {"role": "user", "content": "<image>\n问题"},
+            {"role": "assistant", "content": "第一轮回复"},
+            {"role": "assistant", "content": "最后一轮回复"},
+        ],
+    }
+    stage = {"text_creator": "last_turn"}
+
+    payload = build_stage_input_payload(record, stage)
+
+    assert payload["final_answer"] == "最后一轮回复"
+    assert "最后一轮回复" in payload["message"]
+    assert "第一轮回复" not in payload["message"]
+
+
+def test_apply_qc_stage_to_record_uses_custom_prompt_and_text_creator(monkeypatch):
+    record = {
+        "id": 9,
+        "image": ["/tmp/demo.jpg"],
+        "conversations": [
+            {"role": "system", "content": "x"},
+            {"role": "user", "content": "<image>\n问题"},
+            {"role": "assistant", "content": "第一轮回复"},
+            {"role": "assistant", "content": "最后一轮回复"},
+        ],
+    }
+    captured = {}
+
+    def fake_prompt_builder(payload: dict[str, object]) -> str:
+        captured["payload"] = payload
+        return f"PROMPT::{payload['message']}::{payload['final_answer']}"
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_single_call",
+        lambda prompt, model=None: {
+            "content_parts": {
+                "content": '{"score":4,"reason":"","label":"合格"}',
+                "reason": "mock reason part",
+            }
+        },
+    )
+
+    stage = {
+        "name": "custom_stage",
+        "mode": "text",
+        "pass_threshold": 3,
+        "prompt_builder": fake_prompt_builder,
+        "text_creator": "last_turn",
+    }
+
+    result = apply_qc_stage_to_record(record, stage)
+
+    assert captured["payload"]["final_answer"] == "最后一轮回复"
+    assert captured["payload"]["message"] == json.dumps(
+        [{"role": "assistant", "content": "最后一轮回复"}],
+        ensure_ascii=False,
+        indent=2,
+    )
+    assert result["qc_results"]["custom_stage"]["score"] == 4
 
 
 def test_apply_qc_stage_to_record_writes_qc_results(monkeypatch):

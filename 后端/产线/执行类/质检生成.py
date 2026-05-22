@@ -36,18 +36,21 @@ def build_default_qc_stages() -> dict[str, dict[str, Any]]:
             "mode": "text_image",
             "pass_threshold": 3,
             "prompt_builder": build_qc_prompt,
+            "text_creator": "overall",
         },
         "continuation_quality": {
             "name": "continuation_quality",
             "mode": "text",
             "pass_threshold": 3,
             "prompt_builder": build_continuation_qc_prompt,
+            "text_creator": "last_turn",
         },
         "query_vqa_precheck": {
             "name": "query_vqa_precheck",
             "mode": "text_image",
             "pass_threshold": 3,
             "prompt_builder": build_query_vqa_precheck_prompt,
+            "text_creator": "query_only",
         },
     }
 
@@ -366,18 +369,105 @@ def _resolve_image_path(item: dict[str, Any]) -> str | None:
 def _build_stage_prompt(
     stage: dict[str, Any],
     *,
-    user_query: str,
-    message_str: str,
-    final_answer: str,
+    payload: dict[str, Any],
 ) -> str:
     """根据阶段配置构建 prompt。"""
 
     prompt_builder = stage.get("prompt_builder") or build_qc_prompt
-    return prompt_builder(
-        user_query=user_query,
-        message=message_str,
-        final_answer=final_answer,
-    )
+    try:
+        return prompt_builder(payload)
+    except TypeError:
+        return prompt_builder(
+            user_query=payload["user_query"],
+            message=payload["message"],
+            final_answer=payload["final_answer"],
+        )
+
+
+def _normalize_message_content(content: Any) -> str:
+    """把消息内容转成纯文本。"""
+
+    if isinstance(content, list):
+        return "".join(
+            part.get("content", "") if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    return str(content)
+
+
+def _build_qc_message_candidates(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """构建用于质检阶段筛选的消息序列。"""
+
+    messages = item.get("conversations") or item.get("messages", [])
+    if len(messages) >= 2:
+        return list(messages[2:])
+    return []
+
+
+def create_overall_text_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """构造整体质检需要的文本视图。"""
+
+    messages = item.get("conversations") or item.get("messages", [])
+    selected_messages = _build_qc_message_candidates(item)
+    final_answer = _normalize_message_content(messages[-1].get("content", "")) if messages else str(item.get("final_answer") or "")
+    return {
+        "user_query": extract_user_query(item),
+        "message": json.dumps(selected_messages, ensure_ascii=False, indent=2),
+        "final_answer": final_answer,
+        "record": item,
+        "messages": selected_messages,
+    }
+
+
+def create_last_turn_text_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """构造只看最后一轮对话的文本视图。"""
+
+    messages = item.get("conversations") or item.get("messages", [])
+    candidates = _build_qc_message_candidates(item)
+    selected_messages = list(candidates[-1:]) if candidates else []
+    final_answer = _normalize_message_content(messages[-1].get("content", "")) if messages else str(item.get("final_answer") or "")
+    return {
+        "user_query": extract_user_query(item),
+        "message": json.dumps(selected_messages, ensure_ascii=False, indent=2),
+        "final_answer": final_answer,
+        "record": item,
+        "messages": selected_messages,
+    }
+
+
+def create_query_only_text_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """构造只依赖 query 的文本视图。"""
+
+    return {
+        "user_query": extract_user_query(item),
+        "message": "[]",
+        "final_answer": str(item.get("final_answer") or ""),
+        "record": item,
+        "messages": [],
+    }
+
+
+def _get_text_creator_registry() -> dict[str, Any]:
+    """返回 text creator 注册表。"""
+
+    return {
+        "overall": create_overall_text_payload,
+        "last_turn": create_last_turn_text_payload,
+        "query_only": create_query_only_text_payload,
+    }
+
+
+def build_stage_input_payload(
+    item: dict[str, Any],
+    stage: dict[str, Any],
+) -> dict[str, Any]:
+    """按 stage 配置组装 prompt 输入数据。"""
+
+    creator_name = stage.get("text_creator", "overall")
+    registry = _get_text_creator_registry()
+    if creator_name not in registry:
+        raise ValueError(f"未知 text_creator: {creator_name}")
+    return registry[creator_name](item)
 
 
 def _normalize_stage_result(
@@ -447,16 +537,10 @@ def apply_qc_stage_to_record(
                 merged["reason"] = cached_stage_result["reason"]
             return merged
     try:
-        messages = item.get("conversations") or item.get("messages", [])
-        user_query = extract_user_query(item)
-        message_content = messages[1:-1] if len(messages) >= 2 else []
-        message_str = json.dumps(message_content, ensure_ascii=False, indent=2)
-        final_answer = messages[-1]["content"] if messages else str(item.get("final_answer") or "")
+        payload = build_stage_input_payload(item, stage)
         text_prompt = _build_stage_prompt(
             stage,
-            user_query=user_query,
-            message_str=message_str,
-            final_answer=final_answer,
+            payload=payload,
         )
         prompt_content: list[dict[str, Any]] = []
         if stage.get("mode", "text_image") == "text_image":
