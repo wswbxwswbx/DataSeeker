@@ -33,6 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="质检数据入口")
     parser.add_argument("--input", default=None, help="输入 jsonl 文件")
     parser.add_argument("--checked-file", default=None, help="历史质检结果文件")
+    parser.add_argument("--limit", type=int, default=None, help="只处理前 N 条输入数据")
     parser.add_argument(
         "--stage",
         default="query_quality",
@@ -87,4 +88,5 @@ if __name__ == "__main__":
         run_qc_file(
             input_file=input_file,
             checked_file=checked_file or config.qc_default_checked_file,
+            max_sample_count=args.limit or config.qc_max_sample_count,
         )

@@ -55,6 +55,7 @@
 - `数据/01-输入样例/样例_输入.jsonl`
 - `数据/03-中间产物/02_gemini_conv.jsonl`
 - `数据/03-中间产物/03_gemini_conv.jsonl`
+- `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
 - `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
 
 ## 输入输出清单
@@ -63,7 +64,8 @@
 
 - 输入：`数据/01-输入样例/样例_输入.jsonl`
 - 输出：`数据/03-中间产物/03_gemini_conv.jsonl`
-- 产物里会补上 `gemini_ann`、`messages`、`final_gemini_ann`，以及工具调用相关内容
+- 转换输出：`数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
+- 产物里会补上 `gemini_ann`、`messages`、`final_gemini_ann`，并在完成态自动映射成质检使用的 `conversations / image / extraInfo` 结构
 
 ### 质检轮
 
@@ -84,6 +86,7 @@
 作用：
 - 读取 `数据/01-输入样例/样例_输入.jsonl`
 - 写到 `数据/03-中间产物/03_gemini_conv.jsonl`
+- 同时写出 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
 
 ### 2. 质检数据
 
@@ -133,6 +136,7 @@
 3. 如果 assistant 发出 `<tool_call>`，执行工具并写回 `<tool_response>`
 4. 再继续生成总结轮
 5. 直到进入 `done_direct` 或 `done_react`
+6. 将完成态记录转换成质检输入格式
 
 ### 质检轮
 

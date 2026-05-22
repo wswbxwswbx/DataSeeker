@@ -48,9 +48,10 @@ def run_pipeline_files() -> None:
     run_generation_file(
         input_file=CONFIG.first_round_raw_data_file,
         output_file=CONFIG.react_output_file,
+        converted_output_file=CONFIG.qc_default_input_file,
         max_steps=CONFIG.react_max_turns,
     )
     run_qc_file(
-        input_file=CONFIG.react_output_file,
+        input_file=CONFIG.qc_default_input_file,
         checked_file=CONFIG.qc_default_checked_file,
     )

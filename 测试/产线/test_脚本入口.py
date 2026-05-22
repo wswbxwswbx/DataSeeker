@@ -24,12 +24,28 @@ def test_generation_script_delegates_to_service(monkeypatch):
         "后端.产线.应用层.生成服务.run_generation_file",
         lambda **kwargs: called.update(kwargs) or [],
     )
+    monkeypatch.setattr(sys, "argv", ["造生成数据.py"])
 
     script_path = Path("脚本/造生成数据.py").resolve()
     exec(script_path.read_text(encoding="utf-8"), {"__name__": "__main__", "__file__": str(script_path)})
 
     assert called["input_file"] == "数据/01-输入样例/样例_输入.jsonl"
     assert called["output_file"] == "数据/03-中间产物/03_gemini_conv.jsonl"
+
+
+def test_generation_script_passes_limit_to_service(monkeypatch):
+    called = {}
+
+    monkeypatch.setattr(
+        "后端.产线.应用层.生成服务.run_generation_file",
+        lambda **kwargs: called.update(kwargs) or [],
+    )
+    monkeypatch.setattr(sys, "argv", ["造生成数据.py", "--limit", "5"])
+
+    script_path = Path("脚本/造生成数据.py").resolve()
+    exec(script_path.read_text(encoding="utf-8"), {"__name__": "__main__", "__file__": str(script_path)})
+
+    assert called["limit"] == 5
 
 
 def test_qc_script_delegates_default_mode_to_service(monkeypatch):
@@ -46,6 +62,21 @@ def test_qc_script_delegates_default_mode_to_service(monkeypatch):
 
     assert called["input_file"] == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl"
     assert called["checked_file"] == "数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl"
+
+
+def test_qc_script_passes_limit_to_service(monkeypatch):
+    called = {}
+
+    monkeypatch.setattr(
+        "后端.产线.应用层.质检服务.run_qc_file",
+        lambda **kwargs: called.update(kwargs) or [],
+    )
+    monkeypatch.setattr(sys, "argv", ["质检数据.py", "--limit", "7"])
+
+    script_path = Path("脚本/质检数据.py").resolve()
+    exec(script_path.read_text(encoding="utf-8"), {"__name__": "__main__", "__file__": str(script_path)})
+
+    assert called["max_sample_count"] == 7
 
 
 def test_full_pipeline_script_delegates_to_pipeline_files(monkeypatch):
