@@ -31,6 +31,13 @@ def build_default_qc_stages() -> dict[str, dict[str, Any]]:
     """返回默认质检阶段配置。"""
 
     return {
+        "query_quality": {
+            "name": "query_quality",
+            "mode": "text",
+            "pass_threshold": 3,
+            "prompt_builder": build_query_quality_prompt,
+            "text_creator": "query",
+        },
         "overall_quality": {
             "name": "overall_quality",
             "mode": "text_image",
@@ -50,7 +57,7 @@ def build_default_qc_stages() -> dict[str, dict[str, Any]]:
             "mode": "text_image",
             "pass_threshold": 3,
             "prompt_builder": build_query_vqa_precheck_prompt,
-            "text_creator": "query_only",
+            "text_creator": "query",
         },
     }
 
@@ -336,10 +343,45 @@ def build_query_vqa_precheck_prompt(
 用户问题：{user_query}
 中间过程：{message}
 最终回复：{final_answer}
-""".format(
+    """.format(
         user_query=user_query,
         message=message,
         final_answer=final_answer,
+    )
+
+
+def build_query_quality_prompt(
+    user_query: str,
+    message: str,
+    final_answer: str,
+) -> str:
+    """构建 query 质量质检 prompt。"""
+
+    return """
+请你作为 query 质量质检员，只对用户问题本身打分，不需要看中间过程或最终答案。
+
+请输出固定 json，不要输出其他内容：
+{{"score": 0-5, "label": "合格或丢弃", "reason": "若丢弃填写固定原因，否则为空"}}
+
+评分标准：
+0：无法理解
+1：语义严重残缺
+2：勉强可理解，但不稳定
+3：基本合格
+4：清晰自然
+5：非常清晰，适合做高质量 VQA query
+
+丢弃原因只允许使用以下其一：
+- 用户query语义残缺无法回答
+- 用户query无法做答
+
+判定规则：
+- score >= 3 时 label 必须为"合格"，reason 为空
+- score < 3 时 label 必须为"丢弃"，reason 从上面两个固定原因里选一个
+
+用户问题：{user_query}
+""".format(
+        user_query=user_query,
     )
 
 
@@ -404,6 +446,21 @@ def _build_qc_message_candidates(item: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def create_query_text_payload(item: dict[str, Any]) -> dict[str, Any]:
+    """构造只看 query 的文本视图。"""
+
+    query = str(item.get("query") or item.get("user_query") or "")
+    if query.startswith("<image>\n"):
+        query = query[len("<image>\n"):]
+    return {
+        "user_query": query,
+        "message": "[]",
+        "final_answer": "",
+        "record": item,
+        "messages": [],
+    }
+
+
 def create_overall_text_payload(item: dict[str, Any]) -> dict[str, Any]:
     """构造整体质检需要的文本视图。"""
 
@@ -438,19 +495,14 @@ def create_last_turn_text_payload(item: dict[str, Any]) -> dict[str, Any]:
 def create_query_only_text_payload(item: dict[str, Any]) -> dict[str, Any]:
     """构造只依赖 query 的文本视图。"""
 
-    return {
-        "user_query": extract_user_query(item),
-        "message": "[]",
-        "final_answer": str(item.get("final_answer") or ""),
-        "record": item,
-        "messages": [],
-    }
+    return create_query_text_payload(item)
 
 
 def _get_text_creator_registry() -> dict[str, Any]:
     """返回 text creator 注册表。"""
 
     return {
+        "query": create_query_text_payload,
         "overall": create_overall_text_payload,
         "last_turn": create_last_turn_text_payload,
         "query_only": create_query_only_text_payload,
@@ -505,14 +557,22 @@ def apply_qc_stage_to_record(
     stage: dict[str, Any],
     checked_data_map: dict[Any, dict[str, Any]] | None = None,
     model: str = CONFIG.qc_model_name,
+    force: bool = False,
 ) -> dict[str, Any] | None:
     """对单条记录执行指定质检阶段，并把结果写入 qc_results。"""
 
     checked_data_map = checked_data_map or {}
     stage_name = stage["name"]
     data_id = item.get("id")
+    existing_stage_result = (
+        item.get("qc_results", {}).get(stage_name)
+        if isinstance(item.get("qc_results"), dict)
+        else None
+    )
+    if existing_stage_result is not None and not force:
+        return item
     cached_item = checked_data_map.get(data_id)
-    if cached_item:
+    if cached_item and not force:
         cached_stage_result = (
             cached_item.get("qc_results", {}).get(stage_name)
             if isinstance(cached_item.get("qc_results"), dict)
@@ -622,6 +682,7 @@ def run_qc_stage_records(
     save_batch_size: int = 50,
     flush_interval_seconds: float = 3.0,
     model: str = CONFIG.qc_model_name,
+    force: bool = False,
 ) -> list[dict[str, Any]]:
     """对记录批量执行指定质检阶段。"""
 
@@ -647,6 +708,7 @@ def run_qc_stage_records(
                     stage,
                     checked_data_map,
                     model,
+                    force,
                 )
                 for item in records
             ]
@@ -673,6 +735,7 @@ def run_qc_records(
     output_file: str | None = None,
     save_batch_size: int = 50,
     flush_interval_seconds: float = 3.0,
+    force: bool = False,
 ) -> list[dict[str, Any]]:
     """对内存中的记录执行质检。
 
@@ -693,6 +756,7 @@ def run_qc_records(
         output_file=output_file,
         save_batch_size=save_batch_size,
         flush_interval_seconds=flush_interval_seconds,
+        force=force,
     )
 
 
@@ -761,6 +825,7 @@ def process_jsonl_file_inplace(
     max_sample_count: int = CONFIG.qc_max_sample_count,
     max_workers: int = CONFIG.qc_max_workers,
     model: str = CONFIG.qc_model_name,
+    force: bool = False,
 ) -> list[dict[str, Any]]:
     """对源 jsonl 原地写回指定质检阶段结果。"""
 
@@ -775,6 +840,7 @@ def process_jsonl_file_inplace(
         checked_data_map=checked_data_map,
         max_workers=max_workers,
         model=model,
+        force=force,
     )
     overwrite_jsonl_file(input_path, processed)
     return processed
@@ -839,8 +905,12 @@ def main(
     输入：默认质检输入与历史结果文件。
     输出：质检结果列表。
     """
+    from 后端.产线.应用层.质检服务 import run_qc_file
 
-    return process_jsonl_file(input_file, checked_file)
+    return run_qc_file(
+        input_file=input_file,
+        checked_file=checked_file,
+    )
 
 
 if __name__ == "__main__":

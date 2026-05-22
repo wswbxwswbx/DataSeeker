@@ -625,9 +625,10 @@ def main(
     输入：批大小、输入文件、输出文件。
     输出：直接写盘，不返回数据。
     """
+    from 后端.产线.应用层.工具轮服务 import run_react_file_service
 
     logger.info("批次大小：%s", batch_size)
-    run_react_file(
+    run_react_file_service(
         input_file=input_file,
         output_file=output_file,
         batch_size=batch_size,
@@ -640,9 +641,9 @@ def run_tasks_loop(max_turns: int = CONFIG.react_max_turns) -> None:
 
     这是兼容旧命令的壳，实际仍然走统一 react 文件流程。
     """
+    from 后端.产线.应用层.工具轮服务 import run_react_loop_service
 
-    deduplicate_output_file()
-    run_react_file(max_turns=max_turns)
+    run_react_loop_service(max_turns=max_turns)
 
 
 if __name__ == "__main__":

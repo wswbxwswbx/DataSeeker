@@ -61,5 +61,5 @@ def test_load_raw_data_supports_jsonl_sample_file():
     records = load_raw_data("数据/01-输入样例/样例_输入.jsonl")
 
     assert len(records) == 3
-    assert records[0]["id"] == 1
-    assert "image_id" in records[0]
+    assert {item["id"] for item in records} == {1, 2, 3}
+    assert all("image_id" in item for item in records)

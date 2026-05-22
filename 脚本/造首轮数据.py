@@ -19,19 +19,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from 后端.产线.配置类.配置 import PipelineConfig
-from 后端.产线.执行类.首轮生成 import load_raw_data, run_first_round_records
+from 后端.产线.应用层.首轮服务 import run_first_round_file
 
 
 if __name__ == "__main__":
-    # 1. 读取统一配置，避免脚本中散落硬编码路径
     config = PipelineConfig()
-    # 2. 按配置读取首轮原始输入数据
-    records = load_raw_data(config.first_round_raw_data_file)
-    # 3. 交给首轮执行模块处理并落盘
-    run_first_round_records(
-        records,
+    run_first_round_file(
+        raw_data_file=config.first_round_raw_data_file,
+        output_file=config.first_round_output_file,
         system_prompt=config.first_round_system_prompt,
         model_name=config.first_round_model_name,
         max_workers=config.first_round_max_workers,
-        output_file=config.first_round_output_file,
     )

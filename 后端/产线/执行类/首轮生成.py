@@ -255,11 +255,9 @@ def run_parallel_process(
 
 def main() -> None:
     """命令行入口。"""
+    from 后端.产线.应用层.首轮服务 import run_first_round_main
 
-    os.environ["HTTP_PROXY"] = CONFIG.proxy_first_round
-    os.environ["HTTPS_PROXY"] = CONFIG.proxy_first_round
-    deduplicate_jsonl(CONFIG.first_round_output_file)
-    run_parallel_process()
+    run_first_round_main()
 
 
 if __name__ == "__main__":

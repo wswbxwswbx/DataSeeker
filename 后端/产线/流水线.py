@@ -5,6 +5,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from 后端.产线.应用层.工具轮服务 import run_react_file_service
+from 后端.产线.应用层.质检服务 import run_qc_file
+from 后端.产线.应用层.首轮服务 import run_first_round_file
 from 后端.产线.执行类.首轮生成 import run_first_round_records
 from 后端.产线.执行类.工具轮生成 import advance_react_turn
 from 后端.产线.执行类.质检生成 import run_qc_records
@@ -63,3 +66,14 @@ def run_pipeline(records: list[dict[str, Any]], *, max_turns: int = 3) -> list[d
             break
         current = next_current
     return run_qc_stage(current)
+
+
+def run_pipeline_files() -> None:
+    """统一执行首轮、工具轮和质检轮的文件流程。"""
+
+    run_first_round_file()
+    run_react_file_service()
+    run_qc_file(
+        input_file="数据/03-中间产物/03_gemini_conv.jsonl",
+        checked_file="数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl",
+    )
