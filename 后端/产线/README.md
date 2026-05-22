@@ -55,7 +55,7 @@
 - `数据/01-输入样例/样例_输入.jsonl`
 - `数据/03-中间产物/02_gemini_conv.jsonl`
 - `数据/03-中间产物/03_gemini_conv.jsonl`
-- `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
+- `数据/03-中间产物/gemini_conv_qwen_img_shuffle.json`
 - `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
 
 ## 输入输出清单
@@ -64,7 +64,7 @@
 
 - 输入：`数据/01-输入样例/样例_输入.jsonl`
 - 输出：`数据/03-中间产物/03_gemini_conv.jsonl`
-- 转换输出：`数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
+- 转换输出：`数据/03-中间产物/gemini_conv_qwen_img_shuffle.json`
 - 产物里会补上 `gemini_ann`、`messages`、`final_gemini_ann`，并在完成态自动映射成质检使用的 `conversations / image / extraInfo` 结构
 
 ### 质检轮
@@ -86,7 +86,7 @@
 作用：
 - 读取 `数据/01-输入样例/样例_输入.jsonl`
 - 写到 `数据/03-中间产物/03_gemini_conv.jsonl`
-- 同时写出 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
+- 同时写出 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.json`
 
 ### 2. 质检数据
 
@@ -95,7 +95,7 @@
 ```
 
 作用：
-- 默认读取 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
+- 默认读取 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.json`
 - 生成质检结果到 `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
 
 ### 3. 一键跑完整产线

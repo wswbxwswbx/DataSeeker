@@ -21,6 +21,7 @@ from 后端.产线.执行类.质检生成 import (
     extract_result_content_text,
     deduplicate_final_results,
     extract_user_query,
+    _load_jsonl_records,
     overwrite_jsonl_file,
     load_checked_data,
     process_jsonl_file,
@@ -88,8 +89,15 @@ def test_default_qc_paths_use_data_directory():
 
     config = PipelineConfig()
 
-    assert config.qc_default_input_file == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl"
+    assert config.qc_default_input_file == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.json"
     assert config.qc_default_checked_file == "数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl"
+
+
+def test_load_jsonl_records_returns_empty_list_for_empty_json_file(tmp_path):
+    input_file = tmp_path / "empty.json"
+    input_file.write_text("", encoding="utf-8")
+
+    assert _load_jsonl_records(str(input_file)) == []
 
 
 def test_process_jsonl_file_reuses_checked_result(tmp_path):

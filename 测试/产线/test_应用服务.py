@@ -144,7 +144,7 @@ def test_convert_generation_record_maps_done_react_to_qc_shape():
 def test_run_generation_file_writes_converted_qc_input(tmp_path, monkeypatch):
     raw_file = tmp_path / "raw.jsonl"
     output_file = tmp_path / "generation.jsonl"
-    converted_file = tmp_path / "converted.jsonl"
+    converted_file = tmp_path / "converted.json"
     raw_file.write_text(
         json.dumps({"id": 1, "query": "<image>\n问题", "image_id": "/tmp/demo.jpg"}, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -170,10 +170,7 @@ def test_run_generation_file_writes_converted_qc_input(tmp_path, monkeypatch):
         max_steps=10,
     )
 
-    converted_records = [
-        json.loads(line)
-        for line in converted_file.read_text(encoding="utf-8").splitlines()
-    ]
+    converted_records = json.loads(converted_file.read_text(encoding="utf-8"))
     assert converted_records[0]["image"] == ["/tmp/demo.jpg"]
     assert converted_records[0]["conversations"][1]["content"] == "<image>\n问题"
     assert converted_records[0]["conversations"][-1]["content"] == "答案"
@@ -187,6 +184,6 @@ def test_build_qc_file_args_uses_defaults_when_args_missing():
         output_file=None,
     )
 
-    assert args["input_file"] == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl"
+    assert args["input_file"] == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.json"
     assert args["checked_file"] == "数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl"
     assert args["output_file"] is None

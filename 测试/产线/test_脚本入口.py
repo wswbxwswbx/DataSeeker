@@ -60,7 +60,7 @@ def test_qc_script_delegates_default_mode_to_service(monkeypatch):
     script_path = Path("脚本/质检数据.py").resolve()
     exec(script_path.read_text(encoding="utf-8"), {"__name__": "__main__", "__file__": str(script_path)})
 
-    assert called["input_file"] == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl"
+    assert called["input_file"] == "数据/03-中间产物/gemini_conv_qwen_img_shuffle.json"
     assert called["checked_file"] == "数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl"
 
 

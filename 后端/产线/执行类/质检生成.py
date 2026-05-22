@@ -809,6 +809,23 @@ def _load_jsonl_records(
 ) -> list[dict[str, Any]]:
     """读取 jsonl 记录列表。"""
 
+    if input_path.endswith(".json"):
+        resolved = resolve_project_path(input_path)
+        assert resolved is not None
+        with open(resolved, "r", encoding="utf-8") as file:
+            content = file.read().strip()
+        if not content:
+            return []
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(data, list):
+            return []
+        if max_sample_count is not None:
+            return data[:max_sample_count]
+        return data
+
     data_list: list[dict[str, Any]] = []
     resolved = resolve_project_path(input_path)
     assert resolved is not None

@@ -82,7 +82,7 @@ def write_converted_generation_file(
     *,
     output_file: str = CONFIG.qc_default_input_file,
 ) -> list[dict[str, Any]]:
-    """把完成态记录写成质检输入文件。"""
+    """把完成态记录写成质检输入 JSON 文件。"""
 
     ensure_parent_dir(output_file)
     converted = [
@@ -90,7 +90,8 @@ def write_converted_generation_file(
         for item in (convert_generation_record(record) for record in records)
         if item is not None
     ]
-    overwrite_jsonl_file(output_file, converted)
+    with open(output_file, "w", encoding="utf-8") as file:
+        json.dump(converted, file, ensure_ascii=False, indent=2)
     return converted
 
 

@@ -10,8 +10,8 @@
 
 ## 默认输入输出
 
-- `造生成数据.py`：`数据/01-输入样例/样例_输入.jsonl` -> `数据/03-中间产物/03_gemini_conv.jsonl`，并同步写出 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`
-- `质检数据.py`：默认读取 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.jsonl`，默认参考 `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
+- `造生成数据.py`：`数据/01-输入样例/样例_输入.jsonl` -> `数据/03-中间产物/03_gemini_conv.jsonl`，并同步写出 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.json`
+- `质检数据.py`：默认读取 `数据/03-中间产物/gemini_conv_qwen_img_shuffle.json`，默认参考 `数据/04-质检样例/gemini_conv_qwen_img_shuffle_checked.jsonl`
 - `造完整数据.py`：按顺序串起统一生成和质检，所有项目内相对路径都会固定解析到仓库根目录下
 
 ## 常用参数
