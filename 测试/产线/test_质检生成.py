@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """质检生成测试。"""
 
+import concurrent.futures
 import json
 import sys
 from pathlib import Path
@@ -402,6 +403,22 @@ def test_overwrite_jsonl_file_rewrites_records(tmp_path):
 
     lines = output_file.read_text(encoding="utf-8").strip().splitlines()
     assert [json.loads(line) for line in lines] == records
+
+
+def test_overwrite_jsonl_file_supports_concurrent_rewrite(tmp_path):
+    output_file = tmp_path / "records.jsonl"
+
+    def write_once(index: int) -> None:
+        overwrite_jsonl_file(str(output_file), [{"id": index}])
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(write_once, index) for index in (1, 2)]
+        for future in futures:
+            future.result()
+
+    lines = [json.loads(line) for line in output_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["id"] in {1, 2}
 
 
 def test_process_jsonl_file_inplace_updates_source_file(monkeypatch, tmp_path):

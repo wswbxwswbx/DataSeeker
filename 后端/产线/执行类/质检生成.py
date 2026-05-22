@@ -10,6 +10,7 @@ import json
 import os
 import re
 import ssl
+import tempfile
 import warnings
 from datetime import UTC, datetime
 from typing import Any
@@ -772,9 +773,17 @@ def overwrite_jsonl_file(output_path: str, records: list[dict[str, Any]]) -> Non
 
     resolved = resolve_project_path(output_path)
     assert resolved is not None
-    os.makedirs(os.path.dirname(resolved) or ".", exist_ok=True)
-    temp_path = f"{resolved}.tmp"
-    with open(temp_path, "w", encoding="utf-8") as file:
+    parent_dir = os.path.dirname(resolved) or "."
+    os.makedirs(parent_dir, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=parent_dir,
+        prefix=f"{os.path.basename(resolved)}.",
+        suffix=".tmp",
+        delete=False,
+    ) as file:
+        temp_path = file.name
         for item in records:
             file.write(json.dumps(item, ensure_ascii=False) + "\n")
     os.replace(temp_path, resolved)
