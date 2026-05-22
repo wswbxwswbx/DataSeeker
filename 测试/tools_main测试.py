@@ -12,7 +12,17 @@ from tools.main import run_single_call
 def test_run_single_call_returns_qc_json():
     result = run_single_call([{"role": "system", "content": "请你作为数据质检员"}])
 
-    assert result["content_parts"] == '{"label":"合格","reason":""}'
+    assert result["content_parts"]["content"] == '{"score":4,"label":"合格","reason":""}'
+    assert result["content_parts"]["reason"] == "mock qc reason part"
+
+
+def test_run_single_call_returns_continuation_qc_json():
+    result = run_single_call(
+        [{"role": "system", "content": "请你作为多轮对话接续质检员，判断这句坏接续是否自然"}]
+    )
+
+    assert result["content_parts"]["content"] == '{"score":2,"label":"丢弃","reason":"接续不合理"}'
+    assert result["content_parts"]["reason"] == "mock qc reason part"
 
 
 def test_run_single_call_returns_tool_call_mock():

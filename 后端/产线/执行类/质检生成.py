@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+import copy
 import json
 import os
 import re
 import ssl
 import warnings
+from datetime import UTC, datetime
 from typing import Any
 
 import urllib3
@@ -23,6 +25,31 @@ warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWar
 ssl._create_default_https_context = ssl._create_unverified_context
 
 CONFIG = PipelineConfig()
+
+
+def build_default_qc_stages() -> dict[str, dict[str, Any]]:
+    """返回默认质检阶段配置。"""
+
+    return {
+        "overall_quality": {
+            "name": "overall_quality",
+            "mode": "text_image",
+            "pass_threshold": 3,
+            "prompt_builder": build_qc_prompt,
+        },
+        "continuation_quality": {
+            "name": "continuation_quality",
+            "mode": "text",
+            "pass_threshold": 3,
+            "prompt_builder": build_continuation_qc_prompt,
+        },
+        "query_vqa_precheck": {
+            "name": "query_vqa_precheck",
+            "mode": "text_image",
+            "pass_threshold": 3,
+            "prompt_builder": build_query_vqa_precheck_prompt,
+        },
+    }
 
 
 def encode_image(image_path: str) -> str | None:
@@ -139,6 +166,37 @@ def smart_parse_json(content: str) -> dict[str, Any] | None:
     return None
 
 
+def extract_result_content_text(result: dict[str, Any]) -> str:
+    """从模型返回里抽取可解析的主文本内容。"""
+
+    content_parts = result.get("content_parts", "")
+    if isinstance(content_parts, str):
+        return content_parts.strip()
+    if isinstance(content_parts, dict):
+        content = content_parts.get("content", "")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            return "\n".join(
+                str(part.get("text", "")).strip()
+                for part in content
+                if isinstance(part, dict)
+            ).strip()
+        return str(content).strip()
+    if isinstance(content_parts, list):
+        texts: list[str] = []
+        for part in content_parts:
+            if isinstance(part, dict):
+                if "content" in part and isinstance(part["content"], str):
+                    texts.append(part["content"].strip())
+                elif "text" in part:
+                    texts.append(str(part.get("text", "")).strip())
+            else:
+                texts.append(str(part).strip())
+        return "\n".join(item for item in texts if item).strip()
+    return str(content_parts).strip()
+
+
 def extract_user_query(item: dict[str, Any]) -> str:
     """从 conversations 或 messages 提取用户问题。
 
@@ -205,6 +263,83 @@ B. 校验语法是否合理，回答是否流畅，是否出现语言重复冗�
     )
 
 
+def build_continuation_qc_prompt(
+    user_query: str,
+    message: str,
+    final_answer: str,
+) -> str:
+    """构建接续话术质检 prompt。"""
+
+    return """
+请你作为多轮对话接续质检员，判断助手最后一句接续是否自然、贴合用户问题和前文过程。
+你只关注接续表达质量，不评估事实正确性。
+
+请输出固定 json，不要输出其他内容：
+{"score": 0-5, "label": "合格或丢弃", "reason": "若丢弃只允许填写接续不合理，否则为空"}
+
+评分标准：
+0-1：明显不通顺、跳脱、答非所问
+2：基本能接上，但生硬、啰嗦或意图偏离
+3：可接受，有轻微不自然
+4：自然流畅，能承接上下文
+5：非常自然，像真实对话
+
+判定规则：
+- score >= 3 时 label 必须为"合格"
+- score < 3 时 label 必须为"丢弃"，reason 必须为"接续不合理"
+
+输入：
+用户问题：{user_query}
+中间过程：{message}
+最终回复：{final_answer}
+""".format(
+        user_query=user_query,
+        message=message,
+        final_answer=final_answer,
+    )
+
+
+def build_query_vqa_precheck_prompt(
+    user_query: str,
+    message: str,
+    final_answer: str,
+) -> str:
+    """构建 query 是否适合 VQA 的预检 prompt。"""
+
+    return """
+请你作为 VQA 数据预检员，判断该用户 query 是否适合做图像问答数据。
+你可以结合图片和 query 本身来判断，但不需要依赖中间过程或最终答案的正确性。
+
+请输出固定 json，不要输出其他内容：
+{{"score": 0-5, "label": "合格或丢弃", "reason": "若丢弃填写固定原因，否则为空"}}
+
+评分标准：
+0：完全不适合，非问答或与图像无关
+1：几乎无法回答，语义严重残缺
+2：勉强可理解，但不适合作为稳定 VQA 样本
+3：基本适合，存在少量歧义
+4：适合 VQA
+5：非常适合 VQA，问题清晰且依赖图像
+
+丢弃原因只允许使用以下其一：
+- 用户query语义残缺无法回答
+- 用户query无法做答
+
+判定规则：
+- score >= 3 时 label 必须为"合格"，reason 为空
+- score < 3 时 label 必须为"丢弃"，reason 从上面两个固定原因里选一个
+
+输入：
+用户问题：{user_query}
+中间过程：{message}
+最终回复：{final_answer}
+""".format(
+        user_query=user_query,
+        message=message,
+        final_answer=final_answer,
+    )
+
+
 def _resolve_image_path(item: dict[str, Any]) -> str | None:
     """把质检输入中的图片字段转换成可读取路径。"""
     raw_image = item.get("image")
@@ -228,6 +363,145 @@ def _resolve_image_path(item: dict[str, Any]) -> str | None:
     return os.path.join(CONFIG.qc_image_root_base, replaced)
 
 
+def _build_stage_prompt(
+    stage: dict[str, Any],
+    *,
+    user_query: str,
+    message_str: str,
+    final_answer: str,
+) -> str:
+    """根据阶段配置构建 prompt。"""
+
+    prompt_builder = stage.get("prompt_builder") or build_qc_prompt
+    return prompt_builder(
+        user_query=user_query,
+        message=message_str,
+        final_answer=final_answer,
+    )
+
+
+def _normalize_stage_result(
+    result_json: dict[str, Any],
+    *,
+    stage: dict[str, Any],
+    model: str,
+) -> dict[str, Any] | None:
+    """规范化单轮质检结果。"""
+
+    if "score" not in result_json:
+        return None
+    try:
+        score = int(result_json["score"])
+    except (TypeError, ValueError):
+        return None
+    pass_threshold = int(stage.get("pass_threshold", 3))
+    label = result_json.get("label")
+    if label not in {"合格", "丢弃"}:
+        label = "合格" if score >= pass_threshold else "丢弃"
+    reason = result_json.get("reason", "")
+    return {
+        "score": score,
+        "pass": score >= pass_threshold,
+        "label": label,
+        "reason": reason,
+        "mode": stage.get("mode", "text_image"),
+        "model": model,
+        "checked_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    }
+
+
+def apply_qc_stage_to_record(
+    item: dict[str, Any],
+    stage: dict[str, Any],
+    checked_data_map: dict[Any, dict[str, Any]] | None = None,
+    model: str = CONFIG.qc_model_name,
+) -> dict[str, Any] | None:
+    """对单条记录执行指定质检阶段，并把结果写入 qc_results。"""
+
+    checked_data_map = checked_data_map or {}
+    stage_name = stage["name"]
+    data_id = item.get("id")
+    cached_item = checked_data_map.get(data_id)
+    if cached_item:
+        cached_stage_result = (
+            cached_item.get("qc_results", {}).get(stage_name)
+            if isinstance(cached_item.get("qc_results"), dict)
+            else None
+        )
+        if cached_stage_result is None and stage_name == "overall_quality" and "label" in cached_item:
+            cached_stage_result = {
+                "score": stage.get("pass_threshold", 3),
+                "pass": cached_item.get("label") == "合格",
+                "label": cached_item.get("label", ""),
+                "reason": cached_item.get("reason", ""),
+                "mode": stage.get("mode", "text_image"),
+                "model": model,
+                "checked_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            }
+        if cached_stage_result is not None:
+            merged = copy.deepcopy(item)
+            merged.setdefault("qc_results", {})
+            merged["qc_results"][stage_name] = cached_stage_result
+            if stage_name == "overall_quality":
+                merged["label"] = cached_stage_result["label"]
+                merged["reason"] = cached_stage_result["reason"]
+            return merged
+    try:
+        messages = item.get("conversations") or item.get("messages", [])
+        user_query = extract_user_query(item)
+        message_content = messages[1:-1] if len(messages) >= 2 else []
+        message_str = json.dumps(message_content, ensure_ascii=False, indent=2)
+        final_answer = messages[-1]["content"] if messages else str(item.get("final_answer") or "")
+        text_prompt = _build_stage_prompt(
+            stage,
+            user_query=user_query,
+            message_str=message_str,
+            final_answer=final_answer,
+        )
+        prompt_content: list[dict[str, Any]] = []
+        if stage.get("mode", "text_image") == "text_image":
+            image_path = _resolve_image_path(item)
+            if not image_path:
+                return None
+            base64_image = encode_image(image_path)
+            if not base64_image:
+                return None
+            prompt_content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{base64_image}",
+                        "detail": "high",
+                    },
+                }
+            )
+        prompt_content.append({"type": "text", "text": text_prompt})
+        prompt = [{"role": "user", "content": prompt_content}]
+        result = run_single_call(prompt, model=model)
+        if not result:
+            return None
+        content = extract_result_content_text(result)
+        separator = "</think>"
+        if separator in content:
+            content = content.split(separator)[-1].strip()
+        result_json = smart_parse_json(content)
+        normalized = _normalize_stage_result(result_json or {}, stage=stage, model=model)
+        if normalized is None:
+            print(f"⚠️ AI返回无法解析: {content[:150]}")
+            return None
+        updated = copy.deepcopy(item)
+        updated.setdefault("qc_results", {})
+        updated["qc_results"][stage_name] = normalized
+        if stage_name == "overall_quality":
+            updated["label"] = normalized["label"]
+            updated["reason"] = normalized["reason"]
+        print(f"ID {data_id} 阶段 {stage_name} 质检完成: {normalized['score']}")
+        return updated
+    except Exception as exc:
+        print(f"处理数据 {item.get('id')} 失败: {str(exc)[:100]}")
+        return None
+
+
 def process_single_item(
     item: dict[str, Any],
     checked_data_map: dict[Any, dict[str, Any]] | None = None,
@@ -242,55 +516,70 @@ def process_single_item(
     # 已质检过的样本直接复用，避免重复跑模型。
     checked_data_map = checked_data_map or {}
     data_id = item.get("id")
-    if data_id in checked_data_map:
+    if data_id in checked_data_map and "label" in checked_data_map[data_id]:
         print(f"ID {data_id} 已存在于历史结果，直接复用")
         return checked_data_map[data_id]
+    return apply_qc_stage_to_record(
+        item,
+        build_default_qc_stages()["overall_quality"],
+        checked_data_map=checked_data_map,
+        model=model,
+    )
+
+
+def run_qc_stage_records(
+    records: list[dict[str, Any]],
+    *,
+    stage_name: str,
+    stages: dict[str, dict[str, Any]] | None = None,
+    checked_data_map: dict[Any, dict[str, Any]] | None = None,
+    max_workers: int = CONFIG.qc_max_workers,
+    output_file: str | None = None,
+    save_batch_size: int = 50,
+    flush_interval_seconds: float = 3.0,
+    model: str = CONFIG.qc_model_name,
+) -> list[dict[str, Any]]:
+    """对记录批量执行指定质检阶段。"""
+
+    stage_map = stages or build_default_qc_stages()
+    if stage_name not in stage_map:
+        raise ValueError(f"未知质检阶段: {stage_name}")
+    stage = stage_map[stage_name]
+    checked_data_map = checked_data_map or {}
+    if not records:
+        return []
+    processed: list[dict[str, Any]] = []
+    writer = JsonlBatchWriter(
+        output_file,
+        batch_size=save_batch_size,
+        flush_interval_seconds=flush_interval_seconds,
+    ) if output_file else None
     try:
-        messages = item.get("conversations") or item.get("messages", [])
-        user_query = extract_user_query(item)
-        message_content = messages[1:-1] if len(messages) >= 2 else []
-        message_str = json.dumps(message_content, ensure_ascii=False, indent=2)
-        final_answer = messages[-1]["content"] if messages else ""
-        image_path = _resolve_image_path(item)
-        if not image_path:
-            return None
-        base64_image = encode_image(image_path)
-        if not base64_image:
-            return None
-        text_prompt = build_qc_prompt(user_query, message_str, final_answer)
-        prompt = [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/jpeg;base64,{base64_image}",
-                            "detail": "high",
-                        },
-                    },
-                    {"type": "text", "text": text_prompt},
-                ],
-            }
-        ]
-        result = run_single_call(prompt, model=model)
-        if not result:
-            return None
-        content = result.get("content_parts", "").strip()
-        separator = "</think>"
-        if separator in content:
-            content = content.split(separator)[-1].strip()
-        result_json = smart_parse_json(content)
-        if not result_json or "label" not in result_json:
-            print(f"⚠️ AI返回无法解析: {content[:150]}")
-            return None
-        item["label"] = result_json["label"]
-        item["reason"] = result_json.get("reason", "")
-        print(f"ID {data_id} 质检结果: {result_json['label']}")
-        return item
-    except Exception as exc:
-        print(f"处理数据 {item.get('id')} 失败: {str(exc)[:100]}")
-        return None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(
+                    apply_qc_stage_to_record,
+                    item,
+                    stage,
+                    checked_data_map,
+                    model,
+                )
+                for item in records
+            ]
+            for future in tqdm(
+                concurrent.futures.as_completed(futures),
+                total=len(futures),
+                desc=f"质检 {stage_name}",
+            ):
+                result = future.result()
+                if result:
+                    processed.append(result)
+                    if writer:
+                        writer.add(result)
+    finally:
+        if writer:
+            writer.close()
+    return processed
 
 
 def run_qc_records(
@@ -311,32 +600,120 @@ def run_qc_records(
     checked_data_map = checked_data_map or {}
     if not records:
         return []
-    processed: list[dict[str, Any]] = []
-    writer = JsonlBatchWriter(
-        output_file,
-        batch_size=save_batch_size,
+    return run_qc_stage_records(
+        records,
+        stage_name="overall_quality",
+        stages=build_default_qc_stages(),
+        checked_data_map=checked_data_map,
+        max_workers=max_workers,
+        output_file=output_file,
+        save_batch_size=save_batch_size,
         flush_interval_seconds=flush_interval_seconds,
-    ) if output_file else None
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [
-                executor.submit(process_single_item, item, checked_data_map)
-                for item in records
-            ]
-            for future in tqdm(
-                concurrent.futures.as_completed(futures),
-                total=len(futures),
-                desc="处理中",
-            ):
-                result = future.result()
-                if result:
-                    processed.append(result)
-                    if writer:
-                        writer.add(result)
-    finally:
-        if writer:
-            writer.close()
+    )
+
+
+def overwrite_jsonl_file(output_path: str, records: list[dict[str, Any]]) -> None:
+    """原地重写 JSONL 文件。"""
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    temp_path = f"{output_path}.tmp"
+    with open(temp_path, "w", encoding="utf-8") as file:
+        for item in records:
+            file.write(json.dumps(item, ensure_ascii=False) + "\n")
+    os.replace(temp_path, output_path)
+
+
+def filter_records_by_qc_threshold(
+    records: list[dict[str, Any]],
+    *,
+    stage_name: str,
+    min_score: int | None = None,
+    require_pass: bool = False,
+) -> list[dict[str, Any]]:
+    """按指定质检阶段阈值过滤记录。"""
+
+    kept: list[dict[str, Any]] = []
+    for item in records:
+        stage_result = item.get("qc_results", {}).get(stage_name)
+        if not isinstance(stage_result, dict):
+            continue
+        if require_pass and not stage_result.get("pass", False):
+            continue
+        if min_score is not None and int(stage_result.get("score", -1)) < min_score:
+            continue
+        kept.append(item)
+    return kept
+
+
+def _load_jsonl_records(
+    input_path: str,
+    *,
+    max_sample_count: int | None = None,
+) -> list[dict[str, Any]]:
+    """读取 jsonl 记录列表。"""
+
+    data_list: list[dict[str, Any]] = []
+    with open(input_path, "r", encoding="utf-8") as file:
+        for line in tqdm(file, desc="读取数据"):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+                data_list.append(data)
+                if max_sample_count is not None and len(data_list) >= max_sample_count:
+                    break
+            except Exception:
+                continue
+    return data_list
+
+
+def process_jsonl_file_inplace(
+    input_path: str,
+    *,
+    stage_name: str,
+    stages: dict[str, dict[str, Any]] | None = None,
+    checked_file_path: str | None = None,
+    max_sample_count: int = CONFIG.qc_max_sample_count,
+    max_workers: int = CONFIG.qc_max_workers,
+    model: str = CONFIG.qc_model_name,
+) -> list[dict[str, Any]]:
+    """对源 jsonl 原地写回指定质检阶段结果。"""
+
+    checked_data_map = (
+        load_checked_data(checked_file_path) if checked_file_path else {}
+    )
+    data_list = _load_jsonl_records(input_path, max_sample_count=max_sample_count)
+    processed = run_qc_stage_records(
+        data_list,
+        stage_name=stage_name,
+        stages=stages,
+        checked_data_map=checked_data_map,
+        max_workers=max_workers,
+        model=model,
+    )
+    overwrite_jsonl_file(input_path, processed)
     return processed
+
+
+def filter_jsonl_file_inplace(
+    input_path: str,
+    *,
+    stage_name: str,
+    min_score: int | None = None,
+    require_pass: bool = False,
+) -> list[dict[str, Any]]:
+    """按阈值原地过滤 jsonl。"""
+
+    data_list = _load_jsonl_records(input_path)
+    kept = filter_records_by_qc_threshold(
+        data_list,
+        stage_name=stage_name,
+        min_score=min_score,
+        require_pass=require_pass,
+    )
+    overwrite_jsonl_file(input_path, kept)
+    return kept
 
 
 def process_jsonl_file(
@@ -354,19 +731,7 @@ def process_jsonl_file(
     """
 
     checked_data_map = load_checked_data(checked_file_path)
-    data_list: list[dict[str, Any]] = []
-    with open(input_path, "r", encoding="utf-8") as file:
-        for line in tqdm(file, desc="读取数据"):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-                data_list.append(data)
-                if len(data_list) >= max_sample_count:
-                    break
-            except Exception:
-                continue
+    data_list = _load_jsonl_records(input_path, max_sample_count=max_sample_count)
     print(f"本次读取 {len(data_list)} 条数据")
     final_output_path = output_path or input_path.replace(".jsonl", "_checked.jsonl")
     processed = run_qc_records(

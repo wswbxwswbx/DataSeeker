@@ -33,7 +33,28 @@ def _normalize_last_content(messages):
 def _is_qc_prompt(prompt: str) -> bool:
     """判断是否是质检提示词。"""
 
-    return "请你作为数据质检员" in prompt or "质检" in prompt
+    return (
+        "请你作为数据质检员" in prompt
+        or "质检" in prompt
+        or "VQA 数据预检员" in prompt
+        or "多轮对话接续质检员" in prompt
+    )
+
+
+def _build_mock_qc_response(prompt: str) -> str:
+    """按质检提示词内容构造 mock 质检结果。"""
+
+    if "VQA 数据预检员" in prompt:
+        if "P图" in prompt or "p图" in prompt:
+            return '{"score":1,"label":"丢弃","reason":"用户query无法做答"}'
+        return '{"score":4,"label":"合格","reason":""}'
+    if "多轮对话接续质检员" in prompt:
+        if "坏接续" in prompt or "答非所问" in prompt or "生硬" in prompt:
+            return '{"score":2,"label":"丢弃","reason":"接续不合理"}'
+        return '{"score":4,"label":"合格","reason":""}'
+    if "错误答案" in prompt or "无关无效" in prompt:
+        return '{"score":2,"label":"丢弃","reason":"答案错误"}'
+    return '{"score":4,"label":"合格","reason":""}'
 
 
 def _is_react_prompt(prompt: str, prompt_low: str) -> bool:
@@ -58,7 +79,10 @@ def run_single_call(messages, model=None):
     last_content = _normalize_last_content(messages)
 
     if _is_qc_prompt(prompt):
-        content_parts = '{"label":"合格","reason":""}'
+        content_parts = {
+            "content": _build_mock_qc_response(prompt),
+            "reason": "mock qc reason part",
+        }
     elif "<tool_response>" in last_content:
         content_parts = _build_mock_response(last_content)
     elif _is_react_prompt(prompt, prompt_low):

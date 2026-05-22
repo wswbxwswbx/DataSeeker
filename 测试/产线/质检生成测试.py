@@ -8,11 +8,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from 后端.产线.执行类.质检生成 import (
+    apply_qc_stage_to_record,
+    build_default_qc_stages,
     build_qc_prompt,
+    filter_jsonl_file_inplace,
+    filter_records_by_qc_threshold,
+    extract_result_content_text,
     deduplicate_final_results,
     extract_user_query,
+    overwrite_jsonl_file,
     load_checked_data,
     process_jsonl_file,
+    process_jsonl_file_inplace,
+    run_qc_stage_records,
     smart_parse_json,
 )
 
@@ -59,6 +67,17 @@ def test_build_qc_prompt_contains_core_sections():
     assert "助手最终输出答案final_answer" in prompt
 
 
+def test_extract_result_content_text_accepts_content_and_reason_parts():
+    result = {
+        "content_parts": {
+            "content": '{"score":4,"label":"合格","reason":""}',
+            "reason": "mock reason part",
+        }
+    }
+
+    assert extract_result_content_text(result) == '{"score":4,"label":"合格","reason":""}'
+
+
 def test_default_qc_paths_use_data_directory():
     from 后端.产线.配置类.配置 import PipelineConfig
 
@@ -102,7 +121,10 @@ def test_process_jsonl_file_reuses_checked_result(tmp_path):
         auto_save_batch=1,
     )
 
-    assert result == [{"id": 1, "label": "合格", "reason": ""}]
+    assert result[0]["id"] == 1
+    assert result[0]["label"] == "合格"
+    assert result[0]["reason"] == ""
+    assert result[0]["qc_results"]["overall_quality"]["pass"] is True
     assert output_file.exists()
 
 
@@ -123,3 +145,186 @@ def test_deduplicate_final_results_keeps_id_zero(tmp_path):
         {"id": 0, "label": "合格"},
         {"id": 1, "label": "丢弃"},
     ]
+
+
+def test_build_default_qc_stages_contains_expected_modes():
+    stages = build_default_qc_stages()
+
+    assert stages["overall_quality"]["mode"] == "text_image"
+    assert stages["continuation_quality"]["mode"] == "text"
+
+
+def test_apply_qc_stage_to_record_writes_qc_results(monkeypatch):
+    record = {
+        "id": 1,
+        "image": ["/tmp/demo.jpg"],
+        "conversations": [
+            {"role": "system", "content": "x"},
+            {"role": "user", "content": "<image>\n问题"},
+            {"role": "assistant", "content": "答案"},
+        ],
+    }
+    stage = {
+        "name": "overall_quality",
+        "mode": "text",
+        "pass_threshold": 3,
+        "prompt_builder": lambda **_: "prompt",
+    }
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_single_call",
+        lambda prompt, model=None: {
+            "content_parts": {
+                "content": '{"score":4,"reason":"","label":"合格"}',
+                "reason": "mock reason part",
+            }
+        },
+    )
+
+    result = apply_qc_stage_to_record(record, stage)
+
+    assert result["qc_results"]["overall_quality"]["score"] == 4
+    assert result["qc_results"]["overall_quality"]["pass"] is True
+    assert result["qc_results"]["overall_quality"]["mode"] == "text"
+
+
+def test_run_qc_stage_records_applies_named_stage(monkeypatch):
+    records = [{"id": 1}, {"id": 2}]
+    seen = []
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.apply_qc_stage_to_record",
+        lambda record, stage, checked_data_map=None, model=None: seen.append((record["id"], stage["name"])) or {
+            **record,
+            "qc_results": {stage["name"]: {"score": 5, "pass": True, "reason": ""}},
+        },
+    )
+
+    result = run_qc_stage_records(records, stage_name="overall_quality", stages={
+        "overall_quality": {"name": "overall_quality", "mode": "text", "pass_threshold": 3}
+    })
+
+    assert seen == [(1, "overall_quality"), (2, "overall_quality")]
+    assert result[0]["qc_results"]["overall_quality"]["score"] == 5
+
+
+def test_filter_records_by_qc_threshold_drops_low_scores():
+    records = [
+        {"id": 1, "qc_results": {"overall_quality": {"score": 4, "pass": True}}},
+        {"id": 2, "qc_results": {"overall_quality": {"score": 2, "pass": False}}},
+        {"id": 3, "qc_results": {}},
+    ]
+
+    kept = filter_records_by_qc_threshold(
+        records,
+        stage_name="overall_quality",
+        min_score=3,
+    )
+
+    assert [item["id"] for item in kept] == [1]
+
+
+def test_overwrite_jsonl_file_rewrites_records(tmp_path):
+    output_file = tmp_path / "records.jsonl"
+    records = [{"id": 1, "qc_results": {"overall_quality": {"score": 4}}}]
+
+    overwrite_jsonl_file(str(output_file), records)
+
+    lines = output_file.read_text(encoding="utf-8").strip().splitlines()
+    assert [json.loads(line) for line in lines] == records
+
+
+def test_process_jsonl_file_inplace_updates_source_file(monkeypatch, tmp_path):
+    input_file = tmp_path / "input.jsonl"
+    input_file.write_text(
+        json.dumps({"id": 1, "conversations": [], "image": ["/tmp/demo.jpg"]}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_qc_stage_records",
+        lambda records, **kwargs: [
+            {
+                **records[0],
+                "qc_results": {"overall_quality": {"score": 4, "pass": True, "reason": ""}},
+            }
+        ],
+    )
+
+    result = process_jsonl_file_inplace(
+        str(input_file),
+        stage_name="overall_quality",
+    )
+
+    assert result[0]["qc_results"]["overall_quality"]["score"] == 4
+    saved = [json.loads(line) for line in input_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert saved[0]["qc_results"]["overall_quality"]["pass"] is True
+
+
+def test_qc_pipeline_works_end_to_end_with_mock_api(tmp_path, monkeypatch):
+    input_file = tmp_path / "qc_input.jsonl"
+    input_file.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "id": 1,
+                        "image": ["/tmp/demo.jpg"],
+                        "conversations": [
+                            {"role": "system", "content": "x"},
+                            {"role": "user", "content": "<image>\n这是什么车？"},
+                            {"role": "assistant", "content": "这是正常接续答案"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps(
+                    {
+                        "id": 2,
+                        "image": ["/tmp/demo.jpg"],
+                        "conversations": [
+                            {"role": "system", "content": "x"},
+                            {"role": "user", "content": "<image>\n这个图帮我P图改字"},
+                            {"role": "assistant", "content": "这是坏接续"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.encode_image",
+        lambda image_path: "mock-image-b64",
+    )
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成._resolve_image_path",
+        lambda item: "/tmp/demo.jpg",
+    )
+
+    stage_result = process_jsonl_file_inplace(
+        str(input_file),
+        stage_name="query_vqa_precheck",
+        checked_file_path=None,
+        max_workers=1,
+    )
+
+    assert stage_result[0]["qc_results"]["query_vqa_precheck"]["score"] == 4
+    assert stage_result[1]["qc_results"]["query_vqa_precheck"]["label"] == "丢弃"
+
+    kept = filter_jsonl_file_inplace(
+        str(input_file),
+        stage_name="query_vqa_precheck",
+        min_score=3,
+    )
+
+    assert [item["id"] for item in kept] == [1]
+    saved = [
+        json.loads(line)
+        for line in input_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [item["id"] for item in saved] == [1]
