@@ -7,14 +7,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from 后端.产线.应用层.首轮服务 import collect_pending_first_round_records
+from 后端.产线.应用层.生成服务 import run_generation_file
 from 后端.产线.应用层.工具轮服务 import collect_react_records
 from 后端.产线.应用层.质检服务 import build_qc_file_args
 
 
-def test_collect_pending_first_round_records_skips_processed_ids(tmp_path):
+def test_run_generation_file_reuses_existing_output_for_resume(tmp_path, monkeypatch):
     raw_file = tmp_path / "raw.jsonl"
-    output_file = tmp_path / "first.jsonl"
+    output_file = tmp_path / "generation.jsonl"
     raw_file.write_text(
         "\n".join(
             [
@@ -26,17 +26,22 @@ def test_collect_pending_first_round_records_skips_processed_ids(tmp_path):
         encoding="utf-8",
     )
     output_file.write_text(
-        json.dumps({"id": 1, "gemini_ann": {"content_parts": "done"}}, ensure_ascii=False) + "\n",
+        json.dumps({"id": 1, "question": "history", "messages": []}, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
 
-    records = collect_pending_first_round_records(
-        raw_data_file=str(raw_file),
-        output_file=str(output_file),
-        batch_size=10,
+    monkeypatch.setattr(
+        "后端.产线.应用层.生成服务.run_generation_records",
+        lambda records, max_steps=10: records,
     )
 
-    assert [item["id"] for item in records] == [2]
+    records = run_generation_file(
+        input_file=str(raw_file),
+        output_file=str(output_file),
+        max_steps=10,
+    )
+
+    assert records[0]["question"] == "history"
 
 
 def test_collect_react_records_prefers_history_when_available(tmp_path):

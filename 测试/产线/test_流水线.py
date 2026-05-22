@@ -9,16 +9,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from 后端.产线.流水线 import run_pipeline
 
 
-def test_run_pipeline_advances_stages_in_order(monkeypatch):
+def test_run_pipeline_uses_unified_generation_stage_before_qc(monkeypatch):
     calls = []
 
     monkeypatch.setattr(
-        "后端.产线.流水线.run_first_round_stage",
-        lambda items: calls.append("first") or items,
-    )
-    monkeypatch.setattr(
-        "后端.产线.流水线.run_react_stage",
-        lambda items: calls.append("react") or items,
+        "后端.产线.流水线.run_generation_stage",
+        lambda items, max_steps=3: calls.append("generation") or items,
     )
     monkeypatch.setattr(
         "后端.产线.流水线.run_qc_stage",
@@ -27,4 +23,4 @@ def test_run_pipeline_advances_stages_in_order(monkeypatch):
 
     run_pipeline([{"id": 1}])
 
-    assert calls == ["first", "react", "qc"]
+    assert calls == ["generation", "qc"]

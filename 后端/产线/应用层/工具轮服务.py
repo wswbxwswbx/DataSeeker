@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
-"""工具轮阶段应用服务。"""
+"""工具轮阶段兼容服务。"""
 
 from __future__ import annotations
 
 from typing import Any
 
+from 后端.产线.应用层.生成服务 import run_generation_file, run_generation_records
 from 后端.产线.配置类.配置 import PipelineConfig
-from 后端.产线.执行类.工具轮生成 import (
-    build_task_contexts,
-    deduplicate_output_file,
-    load_processed_records,
-    run_react_file,
-)
+from 后端.产线.执行类.工具轮生成 import build_task_contexts, load_processed_records
 
 
 CONFIG = PipelineConfig()
@@ -39,16 +35,14 @@ def run_react_file_service(
 ) -> list[dict[str, Any]]:
     """执行工具轮文件处理流程。"""
 
-    return run_react_file(
+    return run_generation_file(
         input_file=input_file,
         output_file=output_file,
-        batch_size=batch_size,
-        max_turns=max_turns,
+        max_steps=max_turns,
     )
 
 
 def run_react_loop_service(*, max_turns: int = CONFIG.react_max_turns) -> list[dict[str, Any]]:
     """兼容旧多轮入口的工具轮服务。"""
 
-    deduplicate_output_file()
     return run_react_file_service(max_turns=max_turns)

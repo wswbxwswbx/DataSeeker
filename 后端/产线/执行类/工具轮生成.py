@@ -18,11 +18,10 @@ from tqdm import tqdm
 from 后端.产线.配置类.配置 import PipelineConfig
 from 后端.产线.配置类.路径 import resolve_project_path
 from 后端.产线.执行类.工具轮状态 import (
-    REACT_FINAL_STATES,
-    REACT_NEED_API_STATES,
-    classify_pipeline_state,
-    classify_react_state,
+    GENERATION_TERMINAL_STATES,
+    classify_generation_state,
 )
+from 后端.产线.执行类.首轮生成 import process_first_round_record
 from tools.connect2dasou_xgate import postprocess_xgate_result, request_dasou
 from tools.dataset_utils import process_image
 from tools.main import run_single_call
@@ -41,6 +40,29 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 FILE_LOCK = threading.Lock()
+
+
+def normalize_generation_record(record: dict[str, Any]) -> dict[str, Any]:
+    """规范化统一生成记录视图。"""
+
+    image_id = str(record.get("image_id") or record.get("image") or "")
+    image_path = str(record.get("image_path") or (resolve_image_path(image_id) if image_id else ""))
+    final_gemini_ann = record.get("final_gemini_ann")
+    if final_gemini_ann:
+        normalized_final_ann = list(final_gemini_ann)
+    elif record.get("gemini_ann"):
+        normalized_final_ann = [record.get("gemini_ann")]
+    else:
+        normalized_final_ann = []
+    data = {
+        **record,
+        "messages": list(record.get("messages") or []),
+        "final_gemini_ann": normalized_final_ann,
+        "question": record.get("question") or record.get("query") or "",
+        "image_path": image_path,
+    }
+    clean_data_item(data)
+    return data
 
 
 def is_repetition_garbage(text: str, threshold: float = 0.3) -> bool:
@@ -133,57 +155,60 @@ def build_react_context(record: dict[str, Any]) -> dict[str, Any]:
     输出：统一结构的上下文字典，后续 `advance_react_turn` 直接消费。
     """
 
-    image_id = str(record.get("image_id") or record.get("image") or "")
-    image_path = str(record.get("image_path") or (resolve_image_path(image_id) if image_id else ""))
-    data = {
-        **record,
-        "messages": list(record.get("messages", [])),
-        "final_gemini_ann": list(record.get("final_gemini_ann") or (
-            [record.get("gemini_ann")] if record.get("gemini_ann") else []
-        )),
-        "question": record.get("question") or record.get("query") or "",
-    }
-    clean_data_item(data)
+    data = normalize_generation_record(record)
     return {
         "id": record.get("id"),
-        "status": classify_pipeline_state(data),
+        "status": classify_generation_state(data),
         "data": data,
-        "image_path": image_path,
+        "image_path": data.get("image_path", ""),
         "question": data["question"],
     }
 
 
-def advance_react_turn(data_item: dict[str, Any]) -> dict[str, Any]:
-    """推进一次工具轮状态。
+def advance_generation_record(data_item: dict[str, Any]) -> dict[str, Any]:
+    """推进一次统一生成状态。"""
 
-    输入：单条记录当前的 react 状态。
-    输出：更新后的上下文，可能新增 assistant 回复或 tool_response。
-    """
-
-    state = classify_react_state(data_item)
-    if state in REACT_FINAL_STATES:
-        return {"status": state, "data": data_item}
-    if state in REACT_NEED_API_STATES:
+    normalized = normalize_generation_record(data_item)
+    state = classify_generation_state(normalized)
+    if state in GENERATION_TERMINAL_STATES:
+        return {"status": state, "data": normalized}
+    if state == "need_first_round":
+        result = process_first_round_record(
+            normalized,
+            CONFIG.first_round_system_prompt,
+            CONFIG.first_round_model_name,
+        )
+        if not result:
+            return {"status": "error", "data": normalized}
+        updated = normalize_generation_record(result)
+        return {"status": classify_generation_state(updated), "data": updated}
+    if state == "need_react_round":
         return api_worker(
             {
-                "id": data_item.get("id"),
+                "id": normalized.get("id"),
                 "status": state,
-                "question": data_item.get("question", ""),
-                "image_path": data_item.get("image_path", ""),
-                "data": data_item,
+                "question": normalized.get("question", ""),
+                "image_path": normalized.get("image_path", ""),
+                "data": normalized,
             }
         )
-    if state == "need_tool":
+    if state == "need_tool_execution":
         return tool_worker(
             {
-                "id": data_item.get("id"),
+                "id": normalized.get("id"),
                 "status": state,
-                "question": data_item.get("question", ""),
-                "image_path": data_item.get("image_path", ""),
-                "data": data_item,
+                "question": normalized.get("question", ""),
+                "image_path": normalized.get("image_path", ""),
+                "data": normalized,
             }
         )
-    return {"status": "error", "data": data_item}
+    return {"status": "error", "data": normalized}
+
+
+def advance_react_turn(data_item: dict[str, Any]) -> dict[str, Any]:
+    """兼容旧接口，内部转调统一生成推进器。"""
+
+    return advance_generation_record(data_item)
 
 
 def run_react_record(record: dict[str, Any], max_turns: int = 3) -> dict[str, Any]:
@@ -195,16 +220,16 @@ def run_react_record(record: dict[str, Any], max_turns: int = 3) -> dict[str, An
 
     context = build_react_context(record)
     for _ in range(max_turns):
-        current_state = classify_pipeline_state(context["data"])
-        if current_state in REACT_FINAL_STATES:
+        current_state = classify_generation_state(context["data"])
+        if current_state in GENERATION_TERMINAL_STATES:
             break
-        next_context = advance_react_turn(context["data"])
+        next_context = advance_generation_record(context["data"])
         context = {
             **context,
             "status": next_context.get("status", context["status"]),
             "data": next_context.get("data", context["data"]),
         }
-        if context["status"] in REACT_FINAL_STATES:
+        if context["status"] in GENERATION_TERMINAL_STATES:
             break
     return context
 
@@ -332,12 +357,8 @@ def build_task_contexts(
             data_id = raw["id"]
             img_path_original = raw["image_id"]
             image_path = resolve_image_path(img_path_original)
-            data = exist_records.get(data_id, raw.copy())
-            data.setdefault("messages", [])
-            data.setdefault("final_gemini_ann", [raw.get("gemini_ann")])
-            data.setdefault("question", raw.get("query"))
-            clean_data_item(data)
-            status = classify_pipeline_state(data)
+            data = normalize_generation_record(exist_records.get(data_id, raw.copy()))
+            status = classify_generation_state(data)
             contexts.append(
                 {
                     "id": data_id,
@@ -384,7 +405,7 @@ def build_api_messages(context: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {"type": "text", "text": context["question"]},
     ]
-    if context["status"] == "need_api_first" and not context.get("force_react"):
+    if context["status"] == "need_react_round" and not context["data"].get("messages") and not context.get("force_react"):
         return [
             {"role": "system", "content": CONFIG.react_system_prompt_first},
             {"role": "user", "content": user_content},
@@ -480,7 +501,7 @@ def api_worker(context: dict[str, Any]) -> dict[str, Any]:
 
     try:
         context = dict(context)
-        if context.get("status") == "need_api_first":
+        if context.get("status") == "need_react_round" and not context["data"].get("messages"):
             question = str(context.get("question", ""))
             context["force_react"] = any(
                 keyword in question
@@ -495,6 +516,7 @@ def api_worker(context: dict[str, Any]) -> dict[str, Any]:
         context["data"]["final_gemini_ann"].append(result)
         messages.append({"role": "assistant", "content": content})
         context["data"]["messages"] = messages[2:]
+        context["status"] = classify_generation_state(context["data"])
         return context
     except Exception:
         logger.exception("API执行异常 ID:%s", context["id"])
@@ -547,6 +569,7 @@ def tool_worker(context: dict[str, Any]) -> dict[str, Any]:
             {"role": "user", "content": f"<tool_response>\n{tools_str}</tool_response>"}
         )
         data["messages"] = messages
+        context["status"] = classify_generation_state(data)
         return context
     except Exception:
         logger.exception("ID %s 工具执行异常", context["id"])
