@@ -12,8 +12,10 @@ from 后端.产线.执行类.质检生成 import (
     build_default_qc_stages,
     build_stage_input_payload,
     build_qc_prompt,
+    build_query_quality_prompt,
     create_last_turn_text_payload,
     create_overall_text_payload,
+    create_query_text_payload,
     filter_jsonl_file_inplace,
     filter_records_by_qc_threshold,
     extract_result_content_text,
@@ -153,9 +155,31 @@ def test_deduplicate_final_results_keeps_id_zero(tmp_path):
 def test_build_default_qc_stages_contains_expected_modes():
     stages = build_default_qc_stages()
 
+    assert stages["query_quality"]["mode"] == "text"
+    assert stages["query_quality"]["text_creator"] == "query"
     assert stages["overall_quality"]["mode"] == "text_image"
     assert stages["continuation_quality"]["mode"] == "text"
     assert stages["continuation_quality"]["text_creator"] == "last_turn"
+
+
+def test_create_query_text_payload_uses_query_field():
+    record = {
+        "image_id": "/tmp/demo.jpg",
+        "query": "<image>\n这内饰看着挺高级的，是什么牌子的车？",
+    }
+
+    payload = create_query_text_payload(record)
+
+    assert payload["user_query"] == "这内饰看着挺高级的，是什么牌子的车？"
+    assert payload["message"] == "[]"
+    assert payload["final_answer"] == ""
+
+
+def test_build_query_quality_prompt_contains_query_only_section():
+    prompt = build_query_quality_prompt("这个问题清楚吗", "ignored", "ignored")
+
+    assert "query 质量质检员" in prompt
+    assert "用户问题" in prompt
 
 
 def test_create_overall_text_payload_uses_full_qc_messages():
@@ -255,6 +279,43 @@ def test_apply_qc_stage_to_record_uses_custom_prompt_and_text_creator(monkeypatc
     assert result["qc_results"]["custom_stage"]["score"] == 4
 
 
+def test_apply_qc_stage_to_record_uses_query_text_creator(monkeypatch):
+    record = {
+        "id": 10,
+        "image_id": "/tmp/demo.jpg",
+        "query": "<image>\n这个客厅整体是什么风格？",
+    }
+    captured = {}
+
+    def fake_prompt_builder(payload: dict[str, object]) -> str:
+        captured["payload"] = payload
+        return f"PROMPT::{payload['user_query']}"
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_single_call",
+        lambda prompt, model=None: {
+            "content_parts": {
+                "content": '{"score":5,"reason":"","label":"合格"}',
+                "reason": "mock reason part",
+            }
+        },
+    )
+
+    stage = {
+        "name": "query_quality",
+        "mode": "text",
+        "pass_threshold": 3,
+        "prompt_builder": fake_prompt_builder,
+        "text_creator": "query",
+    }
+
+    result = apply_qc_stage_to_record(record, stage)
+
+    assert captured["payload"]["user_query"] == "这个客厅整体是什么风格？"
+    assert captured["payload"]["message"] == "[]"
+    assert result["qc_results"]["query_quality"]["score"] == 5
+
+
 def test_apply_qc_stage_to_record_writes_qc_results(monkeypatch):
     record = {
         "id": 1,
@@ -295,7 +356,7 @@ def test_run_qc_stage_records_applies_named_stage(monkeypatch):
 
     monkeypatch.setattr(
         "后端.产线.执行类.质检生成.apply_qc_stage_to_record",
-        lambda record, stage, checked_data_map=None, model=None: seen.append((record["id"], stage["name"])) or {
+        lambda record, stage, checked_data_map=None, model=None, force=False: seen.append((record["id"], stage["name"])) or {
             **record,
             "qc_results": {stage["name"]: {"score": 5, "pass": True, "reason": ""}},
         },
@@ -362,6 +423,130 @@ def test_process_jsonl_file_inplace_updates_source_file(monkeypatch, tmp_path):
     assert saved[0]["qc_results"]["overall_quality"]["pass"] is True
 
 
+def test_process_jsonl_file_inplace_skips_existing_stage_result(monkeypatch, tmp_path):
+    input_file = tmp_path / "input.jsonl"
+    input_file.write_text(
+        json.dumps(
+            {
+                "id": 1,
+                "query": "<image>\n这个客厅整体是什么风格？",
+                "qc_results": {
+                    "query_quality": {
+                        "score": 5,
+                        "pass": True,
+                        "label": "合格",
+                        "reason": "",
+                    }
+                },
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    called = {"count": 0}
+
+    def fake_run_single_call(*args, **kwargs):
+        called["count"] += 1
+        raise AssertionError("existing stage should not be re-queried")
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_single_call",
+        fake_run_single_call,
+    )
+
+    result = process_jsonl_file_inplace(
+        str(input_file),
+        stage_name="query_quality",
+        checked_file_path=None,
+        max_workers=1,
+    )
+
+    assert called["count"] == 0
+    assert result[0]["qc_results"]["query_quality"]["score"] == 5
+
+
+def test_process_jsonl_file_inplace_uses_existing_stage_result_without_checked_file(monkeypatch, tmp_path):
+    input_file = tmp_path / "input.jsonl"
+    input_file.write_text(
+        json.dumps(
+            {
+                "id": 1,
+                "query": "<image>\n这个客厅整体是什么风格？",
+                "qc_results": {
+                    "query_quality": {
+                        "score": 5,
+                        "pass": True,
+                        "label": "合格",
+                        "reason": "",
+                    }
+                },
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_single_call",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not rerun")),
+    )
+
+    result = process_jsonl_file_inplace(
+        str(input_file),
+        stage_name="query_quality",
+        checked_file_path=None,
+        max_workers=1,
+    )
+
+    assert result[0]["qc_results"]["query_quality"]["score"] == 5
+
+
+def test_process_jsonl_file_inplace_forces_existing_stage_result(monkeypatch, tmp_path):
+    input_file = tmp_path / "input.jsonl"
+    input_file.write_text(
+        json.dumps(
+            {
+                "id": 1,
+                "query": "<image>\n这个客厅整体是什么风格？",
+                "qc_results": {
+                    "query_quality": {
+                        "score": 5,
+                        "pass": True,
+                        "label": "合格",
+                        "reason": "",
+                    }
+                },
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "后端.产线.执行类.质检生成.run_single_call",
+        lambda prompt, model=None: {
+            "content_parts": {
+                "content": '{"score":2,"reason":"用户query无法做答","label":"丢弃"}',
+                "reason": "mock reason part",
+            }
+        },
+    )
+
+    result = process_jsonl_file_inplace(
+        str(input_file),
+        stage_name="query_quality",
+        checked_file_path=None,
+        max_workers=1,
+        force=True,
+    )
+
+    assert result[0]["qc_results"]["query_quality"]["score"] == 2
+
+
 def test_qc_pipeline_works_end_to_end_with_mock_api(tmp_path, monkeypatch):
     input_file = tmp_path / "qc_input.jsonl"
     input_file.write_text(
@@ -370,24 +555,16 @@ def test_qc_pipeline_works_end_to_end_with_mock_api(tmp_path, monkeypatch):
                 json.dumps(
                     {
                         "id": 1,
-                        "image": ["/tmp/demo.jpg"],
-                        "conversations": [
-                            {"role": "system", "content": "x"},
-                            {"role": "user", "content": "<image>\n这是什么车？"},
-                            {"role": "assistant", "content": "这是正常接续答案"},
-                        ],
+                        "image_id": "/tmp/demo.jpg",
+                        "query": "<image>\n这是什么车？",
                     },
                     ensure_ascii=False,
                 ),
                 json.dumps(
                     {
                         "id": 2,
-                        "image": ["/tmp/demo.jpg"],
-                        "conversations": [
-                            {"role": "system", "content": "x"},
-                            {"role": "user", "content": "<image>\n这个图帮我P图改字"},
-                            {"role": "assistant", "content": "这是坏接续"},
-                        ],
+                        "image_id": "/tmp/demo.jpg",
+                        "query": "<image>\n这个图帮我P图改字",
                     },
                     ensure_ascii=False,
                 ),
@@ -397,28 +574,19 @@ def test_qc_pipeline_works_end_to_end_with_mock_api(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(
-        "后端.产线.执行类.质检生成.encode_image",
-        lambda image_path: "mock-image-b64",
-    )
-    monkeypatch.setattr(
-        "后端.产线.执行类.质检生成._resolve_image_path",
-        lambda item: "/tmp/demo.jpg",
-    )
-
     stage_result = process_jsonl_file_inplace(
         str(input_file),
-        stage_name="query_vqa_precheck",
+        stage_name="query_quality",
         checked_file_path=None,
         max_workers=1,
     )
 
-    assert stage_result[0]["qc_results"]["query_vqa_precheck"]["score"] == 4
-    assert stage_result[1]["qc_results"]["query_vqa_precheck"]["label"] == "丢弃"
+    assert stage_result[0]["qc_results"]["query_quality"]["score"] == 4
+    assert stage_result[1]["qc_results"]["query_quality"]["label"] == "丢弃"
 
     kept = filter_jsonl_file_inplace(
         str(input_file),
-        stage_name="query_vqa_precheck",
+        stage_name="query_quality",
         min_score=3,
     )
 

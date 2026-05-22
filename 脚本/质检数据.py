@@ -66,7 +66,7 @@ if __name__ == "__main__":
     config = PipelineConfig()
     parser = build_parser()
     args = parser.parse_args()
-    input_file = args.input or "数据/01-输入样例/样例_输入.jsonl"
+    input_file = args.input or config.qc_default_input_file
     checked_file = args.checked_file
 
     if args.filter_min_score is not None or args.require_pass:

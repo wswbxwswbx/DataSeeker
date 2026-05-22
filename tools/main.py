@@ -44,6 +44,10 @@ def _is_qc_prompt(prompt: str) -> bool:
 def _build_mock_qc_response(prompt: str) -> str:
     """按质检提示词内容构造 mock 质检结果。"""
 
+    if "query 质量质检员" in prompt:
+        if "P图" in prompt or "p图" in prompt or "改字" in prompt:
+            return '{"score":2,"label":"丢弃","reason":"用户query无法做答"}'
+        return '{"score":4,"label":"合格","reason":""}'
     if "VQA 数据预检员" in prompt:
         if "P图" in prompt or "p图" in prompt:
             return '{"score":1,"label":"丢弃","reason":"用户query无法做答"}'

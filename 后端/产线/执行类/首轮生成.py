@@ -18,6 +18,7 @@ from tools.dataset_utils import process_image
 from tools.main import run_single_call
 
 from 后端.产线.配置类.配置 import PipelineConfig
+from 后端.产线.配置类.路径 import resolve_project_path
 from 后端.产线.配置类.schema import FirstRoundRecord
 from 后端.产线.执行类.落盘 import JsonlBatchWriter
 
@@ -143,11 +144,13 @@ def run_first_round_records(
 def deduplicate_jsonl(file_path: str) -> None:
     """JSONL文件去重。"""
 
-    if not os.path.exists(file_path):
+    resolved = resolve_project_path(file_path)
+    assert resolved is not None
+    if not os.path.exists(resolved):
         return
 
     unique_data: dict[Any, dict[str, Any]] = {}
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open(resolved, "r", encoding="utf-8") as f:
         for line in f:
             try:
                 item = json.loads(line.strip())
@@ -157,12 +160,12 @@ def deduplicate_jsonl(file_path: str) -> None:
             except Exception:
                 continue
 
-    temp_file = f"{file_path}.tmp"
+    temp_file = f"{resolved}.tmp"
     with open(temp_file, "w", encoding="utf-8") as f:
         for data_id in sorted(unique_data.keys()):
             f.write(json.dumps(unique_data[data_id], ensure_ascii=False) + "\n")
 
-    os.replace(temp_file, file_path)
+    os.replace(temp_file, resolved)
     print(f"✅ 去重完成！有效记录数：{len(unique_data)}")
 
 
@@ -183,7 +186,9 @@ def build_task_list(
 def load_raw_data(raw_data_file: str) -> list[dict[str, Any]]:
     """读取首轮输入数据，兼容 JSONL 和 JSON 数组。"""
 
-    with open(raw_data_file, "r", encoding="utf-8") as f:
+    resolved = resolve_project_path(raw_data_file)
+    assert resolved is not None
+    with open(resolved, "r", encoding="utf-8") as f:
         content = f.read().strip()
 
     if not content:
@@ -211,17 +216,19 @@ def run_parallel_process(
 ) -> None:
     """主函数：多线程并发执行首轮生成。"""
 
-    os.makedirs(Path(output_file).parent, exist_ok=True)
+    resolved_output = resolve_project_path(output_file)
+    assert resolved_output is not None
+    os.makedirs(resolved_output.parent, exist_ok=True)
 
     exist_count = 0
-    if os.path.exists(output_file):
-        with open(output_file, "r", encoding="utf-8") as f:
+    if os.path.exists(resolved_output):
+        with open(resolved_output, "r", encoding="utf-8") as f:
             exist_count = len(f.readlines())
     print(f"📊 当前已存在记录数：{exist_count}")
 
     processed_ids: set[Any] = set()
-    if os.path.exists(output_file):
-        with open(output_file, "r", encoding="utf-8") as f:
+    if os.path.exists(resolved_output):
+        with open(resolved_output, "r", encoding="utf-8") as f:
             for line in f:
                 try:
                     data = json.loads(line.strip())

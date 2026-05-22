@@ -16,6 +16,7 @@ from typing import Any
 from tqdm import tqdm
 
 from 后端.产线.配置类.配置 import PipelineConfig
+from 后端.产线.配置类.路径 import resolve_project_path
 from 后端.产线.执行类.工具轮状态 import (
     REACT_FINAL_STATES,
     REACT_NEED_API_STATES,
@@ -233,10 +234,12 @@ def deduplicate_output_file(output_file: str = CONFIG.react_output_file) -> None
     输出：原文件被原地重写，只保留每个 id 的最新有效记录。
     """
 
-    if not os.path.exists(output_file):
+    resolved = resolve_project_path(output_file)
+    assert resolved is not None
+    if not os.path.exists(resolved):
         return
     unique_records: dict[Any, dict[str, Any]] = {}
-    with open(output_file, "r", encoding="utf-8") as file:
+    with open(resolved, "r", encoding="utf-8") as file:
         for line in file:
             try:
                 item = json.loads(line.strip())
@@ -247,11 +250,11 @@ def deduplicate_output_file(output_file: str = CONFIG.react_output_file) -> None
                     unique_records[data_id] = item
             except Exception:
                 logger.warning("去重解析失败")
-    temp_file = f"{output_file}.tmp"
+    temp_file = f"{resolved}.tmp"
     with open(temp_file, "w", encoding="utf-8") as file:
         for item in unique_records.values():
             file.write(json.dumps(item, ensure_ascii=False) + "\n")
-    os.replace(temp_file, output_file)
+    os.replace(temp_file, resolved)
     logger.info("去重完成，有效记录：%s", len(unique_records))
 
 
@@ -262,8 +265,10 @@ def safe_write_jsonl(item: dict[str, Any], output_file: str = CONFIG.react_outpu
     输出：追加一行记录到文件。
     """
 
+    resolved = resolve_project_path(output_file)
+    assert resolved is not None
     with FILE_LOCK:
-        with open(output_file, "a", encoding="utf-8") as file:
+        with open(resolved, "a", encoding="utf-8") as file:
             file.write(json.dumps(item, ensure_ascii=False) + "\n")
             file.flush()
 
@@ -292,7 +297,9 @@ def load_processed_records(output_file: str = CONFIG.react_output_file) -> dict[
 
     records: dict[int, dict[str, Any]] = {}
     try:
-        with open(output_file, "r", encoding="utf-8") as file:
+        resolved = resolve_project_path(output_file)
+        assert resolved is not None
+        with open(resolved, "r", encoding="utf-8") as file:
             for line in file:
                 item = json.loads(line.strip())
                 clean_data_item(item)
@@ -317,7 +324,9 @@ def build_task_contexts(
     """
 
     contexts: list[dict[str, Any]] = []
-    with open(input_file, "r", encoding="utf-8") as file:
+    resolved = resolve_project_path(input_file)
+    assert resolved is not None
+    with open(resolved, "r", encoding="utf-8") as file:
         for line in file.readlines()[:batch_size]:
             raw = json.loads(line.strip())
             data_id = raw["id"]

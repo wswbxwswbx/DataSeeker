@@ -18,6 +18,7 @@ import urllib3
 from tqdm import tqdm
 
 from 后端.产线.配置类.配置 import PipelineConfig
+from 后端.产线.配置类.路径 import resolve_project_path
 from 后端.产线.执行类.落盘 import JsonlBatchWriter
 from tools.main import run_single_call
 
@@ -87,11 +88,13 @@ def load_checked_data(checked_file_path: str) -> dict[Any, dict[str, Any]]:
     """
 
     checked_data_map: dict[Any, dict[str, Any]] = {}
-    if not os.path.exists(checked_file_path):
+    resolved = resolve_project_path(checked_file_path)
+    assert resolved is not None
+    if not os.path.exists(resolved):
         print(f"未找到已质检文件：{checked_file_path}，将全新质检")
         return checked_data_map
     count = 0
-    with open(checked_file_path, "r", encoding="utf-8") as file:
+    with open(resolved, "r", encoding="utf-8") as file:
         for line in file:
             line = line.strip()
             if not line:
@@ -115,7 +118,9 @@ def auto_save_results(new_items: list[dict[str, Any]], output_path: str) -> None
     输出：追加写入 jsonl。
     """
 
-    with open(output_path, "a", encoding="utf-8") as file:
+    resolved = resolve_project_path(output_path)
+    assert resolved is not None
+    with open(resolved, "a", encoding="utf-8") as file:
         for item in new_items:
             file.write(json.dumps(item, ensure_ascii=False) + "\n")
     print(f"💾 自动保存完成 | 本次保存：{len(new_items)} 条")
@@ -128,10 +133,12 @@ def deduplicate_final_results(output_path: str) -> None:
     输出：原地重写，只保留每个 id 的最后一条记录。
     """
 
-    if not os.path.exists(output_path):
+    resolved = resolve_project_path(output_path)
+    assert resolved is not None
+    if not os.path.exists(resolved):
         return
     final_map: dict[Any, dict[str, Any]] = {}
-    with open(output_path, "r", encoding="utf-8") as file:
+    with open(resolved, "r", encoding="utf-8") as file:
         for line in file:
             line = line.strip()
             if not line:
@@ -143,7 +150,7 @@ def deduplicate_final_results(output_path: str) -> None:
                     final_map[data_id] = data
             except Exception:
                 continue
-    with open(output_path, "w", encoding="utf-8") as file:
+    with open(resolved, "w", encoding="utf-8") as file:
         for item in final_map.values():
             file.write(json.dumps(item, ensure_ascii=False) + "\n")
     print(f"\n✅ 最终去重完成：共保留 {len(final_map)} 条唯一数据")
@@ -763,12 +770,14 @@ def run_qc_records(
 def overwrite_jsonl_file(output_path: str, records: list[dict[str, Any]]) -> None:
     """原地重写 JSONL 文件。"""
 
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    temp_path = f"{output_path}.tmp"
+    resolved = resolve_project_path(output_path)
+    assert resolved is not None
+    os.makedirs(os.path.dirname(resolved) or ".", exist_ok=True)
+    temp_path = f"{resolved}.tmp"
     with open(temp_path, "w", encoding="utf-8") as file:
         for item in records:
             file.write(json.dumps(item, ensure_ascii=False) + "\n")
-    os.replace(temp_path, output_path)
+    os.replace(temp_path, resolved)
 
 
 def filter_records_by_qc_threshold(
@@ -801,7 +810,9 @@ def _load_jsonl_records(
     """读取 jsonl 记录列表。"""
 
     data_list: list[dict[str, Any]] = []
-    with open(input_path, "r", encoding="utf-8") as file:
+    resolved = resolve_project_path(input_path)
+    assert resolved is not None
+    with open(resolved, "r", encoding="utf-8") as file:
         for line in tqdm(file, desc="读取数据"):
             line = line.strip()
             if not line:

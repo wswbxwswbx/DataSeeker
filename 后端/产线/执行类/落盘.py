@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any
 
+from 后端.产线.配置类.路径 import resolve_project_path
+
 
 class JsonlBatchWriter:
     """按条缓存、按批刷盘的 JSONL 写入器。"""
@@ -20,13 +22,15 @@ class JsonlBatchWriter:
         batch_size: int = 50,
         flush_interval_seconds: float = 3.0,
     ) -> None:
-        self.output_file = output_file
+        resolved = resolve_project_path(output_file)
+        assert resolved is not None
+        self.output_file = str(resolved)
         self.batch_size = max(1, batch_size)
         self.flush_interval_seconds = max(0.0, flush_interval_seconds)
         self._buffer: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._last_flush_time = time.monotonic()
-        os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
+        os.makedirs(os.path.dirname(self.output_file) or ".", exist_ok=True)
 
     def add(self, item: dict[str, Any]) -> None:
         """添加一条记录，必要时自动刷盘。"""
