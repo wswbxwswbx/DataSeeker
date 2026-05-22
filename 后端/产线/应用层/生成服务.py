@@ -12,6 +12,7 @@ from 后端.产线.执行类.工具轮状态 import GENERATION_TERMINAL_STATES, 
 from 后端.产线.执行类.工具轮生成 import advance_generation_record, normalize_generation_record
 from 后端.产线.执行类.首轮生成 import deduplicate_jsonl, load_raw_data
 from 后端.产线.执行类.质检生成 import overwrite_jsonl_file
+from 后端.产线.配置类.路径 import resolve_project_path
 
 
 CONFIG = PipelineConfig()
@@ -85,12 +86,14 @@ def write_converted_generation_file(
     """把完成态记录写成质检输入 JSON 文件。"""
 
     ensure_parent_dir(output_file)
+    resolved_output_file = resolve_project_path(output_file)
+    assert resolved_output_file is not None
     converted = [
         item
         for item in (convert_generation_record(record) for record in records)
         if item is not None
     ]
-    with open(output_file, "w", encoding="utf-8") as file:
+    with open(resolved_output_file, "w", encoding="utf-8") as file:
         json.dump(converted, file, ensure_ascii=False, indent=2)
     return converted
 

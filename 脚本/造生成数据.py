@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构建命令行参数。"""
 
     parser = argparse.ArgumentParser(description="统一生成数据入口")
-    parser.add_argument("--limit", type=int, default=None, help="只处理前 N 条输入数据")
+    parser.add_argument("--limit", type=int, default=100, help="只处理前 N 条输入数据")
     return parser
 
 

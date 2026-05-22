@@ -177,6 +177,40 @@ def test_run_generation_file_writes_converted_qc_input(tmp_path, monkeypatch):
     assert converted_records[0]["extraInfo"] == []
 
 
+def test_run_generation_file_writes_converted_qc_input_with_default_relative_path(tmp_path, monkeypatch):
+    raw_file = tmp_path / "raw.jsonl"
+    output_file = tmp_path / "generation.jsonl"
+    raw_file.write_text(
+        json.dumps({"id": 1, "query": "<image>\n问题", "image_id": "/tmp/demo.jpg"}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "后端.产线.应用层.生成服务.run_generation_records",
+        lambda records, max_steps=10: [
+            {
+                "id": 1,
+                "image_id": "/tmp/demo.jpg",
+                "query": "<image>\n问题",
+                "messages": [{"role": "assistant", "content": "答案"}],
+                "final_gemini_ann": [{"content_parts": "答案"}],
+            }
+        ],
+    )
+
+    from 后端.产线.应用层.生成服务 import CONFIG as GENERATION_CONFIG
+
+    converted_records = run_generation_file(
+        input_file=str(raw_file),
+        output_file=str(output_file),
+        converted_output_file=GENERATION_CONFIG.qc_default_input_file,
+        max_steps=10,
+    )
+
+    assert converted_records[0]["id"] == 1
+    assert (Path("数据/03-中间产物") / "gemini_conv_qwen_img_shuffle.json").exists()
+
+
 def test_build_qc_file_args_uses_defaults_when_args_missing():
     args = build_qc_file_args(
         input_file=None,
